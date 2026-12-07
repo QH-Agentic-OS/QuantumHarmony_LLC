@@ -1,6 +1,6 @@
 # Ramble On Server
 
-Source for the Ramble On MCP server, which gives the [Ramble On](../ramble-on) skill full Notion knowledge-base context, your stored voice model, and translation, transcription, and video tools on the AI provider you choose.
+Source for the Ramble On MCP server, which gives the [Ramble On](../ramble-on) skill full Notion knowledge-base context, your stored voice model, and translation and transcription tools on the AI provider you choose.
 
 The same code runs two ways:
 
@@ -16,7 +16,6 @@ The same code runs two ways:
 - `ramble.get_voice_model`: reads your Voice Model page for calibration
 - `ramble.generate_text`: low-level text completion on the configured provider
 - `ramble.transcribe_audio`: transcribes a base64 audio clip
-- `ramble.generate_video`: generates a short video from a prompt with Gemini Veo
 
 ## Install
 
@@ -37,7 +36,7 @@ Claude Code asks for these values when you enable the plugin. Change them later 
 |---|---|
 | `notion_api_key` | Notion integration token for KB and voice-model access |
 | `notion_root_page` | ID of your Ramble On root page in Notion (share it with the integration) |
-| `gemini_api_key` | Default translation provider; also audio transcription and video generation |
+| `gemini_api_key` | Default translation provider; also audio transcription |
 | `anthropic_api_key` | Optional provider, and the automatic fallback when the main provider fails |
 | `openai_api_key` | Optional provider |
 | `ai_provider` | `gemini` (default), `anthropic`, or `openai` |
@@ -55,7 +54,7 @@ The server runs locally over stdio, launched by Claude Code. It opens no port an
 | Service | Endpoint | What is sent | When |
 |---|---|---|---|
 | Notion | `api.notion.com` | Search queries, page IDs, and the text you ask it to write | `kb_search`, `kb_write`, `get_voice_model`, and KB context for the translate tools |
-| Google Gemini | `generativelanguage.googleapis.com` (via the `@google/genai` SDK) | Your input text with KB context; audio clips; video prompts | Translate tools and `generate_text` on the Gemini provider; `transcribe_audio`; `generate_video` |
+| Google Gemini | `generativelanguage.googleapis.com` (via the `@google/genai` SDK) | Your input text with KB context; audio clips | Translate tools and `generate_text` on the Gemini provider; `transcribe_audio` |
 | Anthropic | `api.anthropic.com` | Your input text with KB context | When Anthropic is the provider, or as the fallback |
 | OpenAI | `api.openai.com` | Your input text with KB context; audio clips | When OpenAI is the provider, or for transcription on OpenAI |
 
@@ -110,6 +109,10 @@ Test the flow with `npm run test:oauth` (Notion mocked).
 Render settings: root directory `plugins/ramble-on-server`, runtime Node, build `npm ci`, start `node mcp/bin/http.cjs`, environment `RAMBLE_HOSTED=1`, health check path `/health`.
 
 ## Changelog
+
+### 1.6.0
+- Removed `ramble.generate_video` (Gemini Veo) and its client code, in both the local and hosted server. No tool generates video, audio or images; every tool returns text.
+- Added `npm run test:tools`, which fails if a media-generation tool is registered again.
 
 ### 1.5.0
 - Added Notion sign-in (OAuth) for use as an MCP connector, off until its environment variables are set.

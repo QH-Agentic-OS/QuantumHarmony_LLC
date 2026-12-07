@@ -51,7 +51,7 @@ const CONNECTOR_TOOLS = new Set([
 const KEY_SETTINGS = ['NOTION_API_KEY', 'GEMINI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'];
 const { ALL_TOOLS } = require('./tools/index.cjs');
 
-const SERVER_INFO = { name: 'ramble-on', version: '1.5.0' };
+const SERVER_INFO = { name: 'ramble-on', version: '1.6.0' };
 
 /**
  * Default response wrapper. Tools may override this by exporting

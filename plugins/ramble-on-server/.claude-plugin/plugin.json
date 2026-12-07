@@ -1,8 +1,8 @@
 {
   "name": "ramble-on-server",
   "displayName": "Ramble On Server",
-  "version": "1.5.0",
-  "description": "Local MCP server for the Ramble On skill: Notion KB context, voice-model retrieval, and AI-provider translation, transcription, and video tools.",
+  "version": "1.6.0",
+  "description": "Local MCP server for the Ramble On skill: Notion KB context, voice-model retrieval, and AI-provider translation and transcription tools.",
   "author": {
     "name": "Quantum Harmony LLC"
   },
@@ -33,7 +33,7 @@
     "gemini_api_key": {
       "type": "string",
       "title": "Google Gemini API key",
-      "description": "Key for the default translation provider. Also used for audio transcription and video generation.",
+      "description": "Key for the default translation provider. Also used for audio transcription.",
       "sensitive": true,
       "default": ""
     },

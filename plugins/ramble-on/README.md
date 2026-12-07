@@ -77,7 +77,7 @@ Claude Code asks for these values when you enable the plugin. Change them later 
 |---|---|
 | `notion_api_key` | Notion integration token for KB and voice-model access |
 | `notion_root_page` | ID of your Ramble On root page in Notion (share it with your integration) |
-| `gemini_api_key` | Default translation provider; also audio transcription and video generation |
+| `gemini_api_key` | Default translation provider; also audio transcription |
 | `anthropic_api_key` | Optional provider, and the automatic fallback when the main provider fails |
 | `openai_api_key` | Optional provider |
 | `ai_provider` | `gemini` (default), `anthropic`, or `openai` |
@@ -94,7 +94,6 @@ With a root page ID set, `get_voice_model` looks for a child page titled `Voice 
 - `ramble.kb_search`, `ramble.kb_write`, `ramble.get_voice_model`: as above
 - `ramble.generate_text`: low-level text completion on the configured provider
 - `ramble.transcribe_audio`: transcribes a base64 audio clip
-- `ramble.generate_video`: generates a short video from a prompt with Gemini Veo
 
 ### Provider fallback
 
@@ -118,7 +117,7 @@ The skill itself runs nothing. The hosted server is called only when Claude uses
 |---|---|---|
 | Ramble On hosted server | `ramble-on-mcp.onrender.com` (Quantum Harmony LLC, on Render) | The tool's input, plus either your sealed Notion sign-in or your plugin settings and keys, over HTTPS |
 | Notion | `api.notion.com` | Search queries, page IDs, and the text you ask it to write |
-| Google Gemini | `generativelanguage.googleapis.com` | With your own key only: input text with KB context; audio clips; video prompts |
+| Google Gemini | `generativelanguage.googleapis.com` | With your own key only: input text with KB context; audio clips |
 | Anthropic | `api.anthropic.com` | With your own key only: input text with KB context, when Anthropic is the provider or the fallback |
 | OpenAI | `api.openai.com` | With your own key only: input text with KB context; audio clips |
 
@@ -129,6 +128,9 @@ A Notion sign-in reaches Notion only. Ramble On stores nothing: no database, no 
 The server's source, its environment variables, and a local stdio option are in the [`ramble-on-server`](../ramble-on-server) plugin.
 
 ## Changelog
+
+### 1.6.0
+- **Removed:** `ramble.generate_video` (Gemini Veo). The server no longer generates video or any other media; it returns text only. The Gemini key is now used for translation and transcription.
 
 ### 1.5.0
 - **Change:** The MCP server no longer runs on your computer. The plugin connects to the hosted Ramble On server over HTTPS and passes your own keys from the plugin settings with each call. The server's source and a local option live in the `ramble-on-server` plugin.

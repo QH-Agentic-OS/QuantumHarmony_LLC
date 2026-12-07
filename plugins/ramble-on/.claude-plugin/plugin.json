@@ -1,7 +1,7 @@
 {
   "name": "ramble-on",
   "displayName": "Ramble On",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Signal translation layer for fast, non-linear thinkers. Converts raw rambles, voice-note transcripts, and stream-of-consciousness input into polished notes, ATP blocks, or platform-ready posts that keep your voice, with an optional hosted server for Notion KB context and voice-model retrieval.",
   "author": {
     "name": "Quantum Harmony LLC"
@@ -36,7 +36,7 @@
     "gemini_api_key": {
       "type": "string",
       "title": "Google Gemini API key",
-      "description": "Key for the default translation provider. Also used for audio transcription and video generation.",
+      "description": "Key for the default translation provider. Also used for audio transcription.",
       "sensitive": true,
       "default": ""
     },
