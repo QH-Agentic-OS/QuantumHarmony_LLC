@@ -21,7 +21,7 @@ The plugin installs nothing that runs on your computer. Its tools run on the hos
 /plugin install ramble-on@quantum-harmony-marketplace
 ```
 
-The skill works on its own. To give it your Notion knowledge base and voice model, connect the hosted server in one of the two ways below.
+The skill works on its own. To give it your Notion knowledge base and voice model, sign in to the hosted server with Notion, as below.
 
 ## The hosted server
 
@@ -32,14 +32,11 @@ The skill works on its own. To give it your Notion knowledge base and voice mode
 | Sign-in | OAuth 2.1, with Notion as the sign-in |
 | Run by | Quantum Harmony LLC, on Render |
 
-There are two ways to use it:
+The plugin sends the server no keys or settings. You sign in with Notion the first time a Ramble On tool runs, and you get the three Notion tools; Claude does the writing itself, guided by the skill. This works in Claude on the web, desktop, mobile, Cowork, and Claude Code.
 
-1. **Sign in with Notion** (the Ramble On connector). Works in Claude on the web, desktop, mobile, Cowork, and Claude Code. You get the three Notion tools; Claude does the writing itself, guided by the skill. No keys needed.
-2. **Your own keys in the plugin settings** (Claude Code). You get every tool, including the server-side translate, ATP, and post tools, which run on your own AI provider key.
+To run the server-side translate, ATP, post, and transcription tools on your own AI provider keys, run the server on your own computer instead (see [Your own keys](#your-own-keys-run-the-server-locally)). Your keys then go only to each provider, never to the hosted server.
 
-If you install the plugin and leave every key empty, Claude starts the Notion sign-in the first time a Ramble On tool runs, so option 1 is also the plugin's default.
-
-## Option 1: Sign in with Notion
+## Sign in with Notion
 
 ### Connect
 
@@ -69,35 +66,19 @@ Claude shows these as `ramble_kb_search`, `ramble_get_voice_model`, and `ramble_
 
 Disconnect Ramble On in Claude, or remove Ramble On's access in Notion's settings. Otherwise a sign-in lasts up to 90 days.
 
-## Option 2: Your own keys (Claude Code)
+## Your own keys: run the server locally
 
-Claude Code asks for these values when you enable the plugin. Change them later with `/plugin`, then **Configure** on `ramble-on`. Keys are marked sensitive, so Claude Code keeps them in your system's secure credential store, not in `settings.json`. Every value is optional.
-
-| Option | Purpose |
-|---|---|
-| `notion_api_key` | Notion integration token for KB and voice-model access |
-| `notion_root_page` | ID of your Ramble On root page in Notion (share it with your integration) |
-| `gemini_api_key` | Default translation provider; also audio transcription |
-| `anthropic_api_key` | Optional provider, and the automatic fallback when the main provider fails |
-| `openai_api_key` | Optional provider |
-| `ai_provider` | `gemini` (default), `anthropic`, or `openai` |
-
-Claude Code sends these values to the hosted server as HTTPS request headers on each tool call. The server uses them for that request only and never stores or logs them.
-
-With a root page ID set, `get_voice_model` looks for a child page titled `Voice Model` directly under it, and `kb_write` creates new pages under it. The root page setting works only together with `notion_api_key`; under a Notion sign-in the server finds pages by title, as described above.
-
-### All tools with your own keys
+The [`ramble-on-server`](../ramble-on-server) plugin, in the same marketplace, runs the same server on your computer over stdio. It asks for your Notion token, Notion root page, and Gemini, Anthropic, or OpenAI keys in its own settings, and sends each key only to its own service. It adds the server-side tools:
 
 - `ramble.translate`: raw input to a polished note, with Notion KB context
 - `ramble.to_atp`: raw input to an Artemis Transmission Protocol block
 - `ramble.to_platform_post`: raw input to a Medium, Substack, LinkedIn, or blog post
-- `ramble.kb_search`, `ramble.kb_write`, `ramble.get_voice_model`: as above
 - `ramble.generate_text`: low-level text completion on the configured provider
 - `ramble.transcribe_audio`: transcribes a base64 audio clip
 
-### Provider fallback
-
-Text generation runs on the selected provider (`ai_provider`, default Gemini). If that provider fails with an auth error, a retired model (404), or a quota `429`, the server retries on Anthropic when an Anthropic key is set.
+```
+/plugin install ramble-on-server@quantum-harmony-marketplace
+```
 
 ## How it works
 
@@ -105,29 +86,29 @@ Paste a brain dump, a dictation transcript, or rough notes and ask Claude to cle
 
 It uses whatever context is available, in three tiers:
 
-1. **Ramble On tools available** (Notion sign-in or your own keys): your Notion KB and your stored voice model.
+1. **Ramble On tools available** (Notion sign-in, or the local server with your own keys): your Notion KB and your stored voice model.
 2. **A Notion connector, no Ramble On server:** live KB context through your Notion connector.
 3. **Neither:** capable instruction-based translation with no personal context.
 
 ## Data and network use
 
-The skill itself runs nothing. The hosted server is called only when Claude uses a Ramble On tool, and it contacts only the services below, only for the tool being called:
+The skill itself runs nothing. The hosted server is called only when Claude uses a Ramble On tool, and it contacts only Notion:
 
 | Service | Endpoint | What is sent |
 |---|---|---|
-| Ramble On hosted server | `ramble-on-mcp.onrender.com` (Quantum Harmony LLC, on Render) | The tool's input, plus either your sealed Notion sign-in or your plugin settings and keys, over HTTPS |
+| Ramble On hosted server | `ramble-on-mcp.onrender.com` (Quantum Harmony LLC, on Render) | The tool's input and your sealed Notion sign-in, over HTTPS |
 | Notion | `api.notion.com` | Search queries, page IDs, and the text you ask it to write |
-| Google Gemini | `generativelanguage.googleapis.com` | With your own key only: input text with KB context; audio clips |
-| Anthropic | `api.anthropic.com` | With your own key only: input text with KB context, when Anthropic is the provider or the fallback |
-| OpenAI | `api.openai.com` | With your own key only: input text with KB context; audio clips |
 
-A Notion sign-in reaches Notion only. Ramble On stores nothing: no database, no files, no copies of your input, output, keys, or Notion sign-in, and no telemetry. Your Notion tokens travel encrypted inside the tokens Claude keeps for you. Full details are in the [privacy policy](PRIVACY.md).
+The plugin holds no keys and sends none. Ramble On stores nothing: no database, no files, no copies of your input, output, or Notion sign-in, and no telemetry. Your Notion tokens travel encrypted inside the tokens Claude keeps for you. Full details are in the [privacy policy](PRIVACY.md).
 
 ## Running the server yourself
 
 The server's source, its environment variables, and a local stdio option are in the [`ramble-on-server`](../ramble-on-server) plugin.
 
 ## Changelog
+
+### 1.7.0
+- **Change:** The plugin no longer asks for or sends any keys. It used to send your Notion token and Gemini, Anthropic, and OpenAI keys to the hosted server as request headers; the directory only allows a key to go to its own service. The hosted server is now used through the Notion sign-in only. To use your own AI provider keys, install `ramble-on-server`, which runs locally and sends each key only to its own provider.
 
 ### 1.6.0
 - **Removed:** `ramble.generate_video` (Gemini Veo). The server no longer generates video or any other media; it returns text only. The Gemini key is now used for translation and transcription.
