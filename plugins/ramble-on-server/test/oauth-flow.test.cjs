@@ -82,7 +82,7 @@ const form = (o) => ({ method: 'POST', headers: { 'content-type': 'application/x
   r = await realFetch(`${B}/oauth/token`, form({ grant_type: 'refresh_token', refresh_token: tok.access_token }));
   ok(r.status === 400, 'access token not accepted as refresh token');
   r = await mcp({ 'x-gemini-api-key': 'AIzaFAKE', 'x-ai-provider': 'gemini' });
-  ok(r.status === 200 && (await toolCount(r)) === 9, 'plugin key headers -> all 9 tools');
+  ok(r.status === 200 && (await toolCount(r)) === 8, 'plugin key headers -> all 8 tools');
   r = await mcp({ 'x-ai-provider': 'gemini' });
   ok(r.status === 401, 'provider header alone (no keys) -> 401 sign-in');
   process.exit();

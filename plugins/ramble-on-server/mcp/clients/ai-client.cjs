@@ -3,9 +3,8 @@
  *
  * Unified AI client that runs in the privileged main process / MCP sidecar.
  * Adapts Gemini, OpenAI, and Anthropic behind a single async surface for
- * text generation, audio transcription, and Gemini video generation. The
- * renderer never touches raw API keys — it calls these capabilities via
- * MCP tools, which run here.
+ * text generation and audio transcription. The renderer never touches raw
+ * API keys — it calls these capabilities via MCP tools, which run here.
  */
 
 'use strict';
@@ -24,9 +23,6 @@ const TRANSCRIPTION_MODELS = {
     process.env.GEMINI_TRANSCRIPTION_MODEL || CONFIG.models.gemini,
   openai: process.env.OPENAI_TRANSCRIPTION_MODEL || 'gpt-4o-mini-transcribe',
 };
-
-const VIDEO_MODEL =
-  process.env.GEMINI_VIDEO_MODEL || 'veo-2.0-generate-001';
 
 const extractOpenAIText = (data) => {
   if (typeof data?.output_text === 'string' && data.output_text.trim()) {
@@ -243,52 +239,7 @@ const transcribeAudio = async ({ provider, audioBase64, mimeType }) => {
   return transcribeWithOpenAI({ audioBase64, mimeType });
 };
 
-/**
- * Generates a Veo video for the given prompt, polls until completion, and
- * downloads the result. The Gemini API key never crosses the IPC or MCP
- * boundary in a URL — the download happens here on the sidecar.
- *
- * @param {{prompt: string}} options
- * @returns {Promise<{buffer: ArrayBuffer, contentType: string}>}
- */
-const generateVideo = async ({ prompt }) => {
-  const apiKey = requireApiKey('gemini');
-  const ai = new GoogleGenAI({ apiKey });
-
-  let operation = await ai.models.generateVideos({
-    model: VIDEO_MODEL,
-    prompt,
-    config: { numberOfVideos: 1 },
-  });
-
-  while (!operation.done) {
-    await new Promise((resolve) => setTimeout(resolve, 10000));
-    operation = await ai.operations.getVideosOperation({ operation });
-  }
-
-  const downloadLink = operation.response?.generatedVideos?.[0]?.video?.uri;
-  if (!downloadLink) {
-    throw new Error('Video generation finished, but no video URL was returned.');
-  }
-
-  // Send the key as a header, not in the URL, so it can't appear in any
-  // logged URL or error message.
-  const response = await fetch(downloadLink, {
-    headers: { 'x-goog-api-key': apiKey },
-  });
-  if (!response.ok) {
-    throw new Error(
-      `Failed to fetch video file: ${response.status} ${response.statusText}`,
-    );
-  }
-
-  const buffer = await response.arrayBuffer();
-  const contentType = response.headers.get('content-type') || 'video/mp4';
-  return { buffer, contentType };
-};
-
 module.exports = {
   generateText,
   transcribeAudio,
-  generateVideo,
 };

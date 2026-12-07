@@ -15,7 +15,6 @@ const kbWrite = require('./kb-write.cjs');
 const getVoiceModel = require('./get-voice-model.cjs');
 const generateText = require('./generate-text.cjs');
 const transcribeAudio = require('./transcribe-audio.cjs');
-const generateVideo = require('./generate-video.cjs');
 
 const ALL_TOOLS = [
   translate,
@@ -26,7 +25,6 @@ const ALL_TOOLS = [
   getVoiceModel,
   generateText,
   transcribeAudio,
-  generateVideo,
 ];
 
 /**

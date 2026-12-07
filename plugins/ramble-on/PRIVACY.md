@@ -23,7 +23,7 @@ The server uses your input and your keys only to make the requests that the tool
 | Service | What is sent |
 |---|---|
 | Notion (`api.notion.com`)[^1] | Search queries, page IDs, and text you ask it to write, under your Notion token |
-| Google Gemini (`generativelanguage.googleapis.com`)[^2][^3] | Your input text with Notion context, audio clips, video prompts, under your Gemini key |
+| Google Gemini (`generativelanguage.googleapis.com`)[^2][^3] | Your input text with Notion context and audio clips, under your Gemini key |
 | Anthropic (`api.anthropic.com`)[^4] | Your input text with Notion context, under your Anthropic key |
 | OpenAI (`api.openai.com`)[^5] | Your input text with Notion context, and audio clips, under your OpenAI key |
 
