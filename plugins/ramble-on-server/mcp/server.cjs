@@ -29,7 +29,6 @@ const {
 const { CONFIG } = require('./env.cjs');
 const {
   isHosted,
-  contextFromHeaders,
   runWithContext,
 } = require('./request-context.cjs');
 const {
@@ -40,18 +39,18 @@ const {
 } = require('./oauth/server.cjs');
 const { handleFaviconRequest } = require('./favicon.cjs');
 
-// Tools a Notion sign-in (the connector) can use. The AI-provider tools need
-// the user's own provider keys, which only the plugin's settings can supply.
+// The only tools the hosted server offers: a Notion sign-in (the connector)
+// is its only credential. The AI-provider tools need the user's own provider
+// keys, so they run only on a local server (stdio or loopback HTTP).
 const CONNECTOR_TOOLS = new Set([
   'ramble.kb_search',
   'ramble.kb_write',
   'ramble.get_voice_model',
 ]);
 
-const KEY_SETTINGS = ['NOTION_API_KEY', 'GEMINI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY'];
 const { ALL_TOOLS } = require('./tools/index.cjs');
 
-const SERVER_INFO = { name: 'ramble-on', version: '1.6.0' };
+const SERVER_INFO = { name: 'ramble-on', version: '1.7.0' };
 
 /**
  * Default response wrapper. Tools may override this by exporting
@@ -132,24 +131,24 @@ const applyCors = (req, res) => {
 const handleMcpRequest = async (req, res) => {
   // Work out who is calling and with which credentials.
   //   Local: settings come from the process environment.
-  //   Hosted, Bearer token: a Notion sign-in through the connector; only the
-  //     Notion tools are offered.
-  //   Hosted, key headers: the plugin, with the user's own keys.
-  //   Hosted, neither: answer 401 so Claude starts the Notion sign-in (when
-  //     it's configured), otherwise serve the plugin tools with setup hints.
+  //   Hosted: only a Notion sign-in (Bearer token) is accepted, and only the
+  //     Notion tools are offered. API keys sent in request headers are
+  //     ignored. With no token, answer 401 so Claude starts the sign-in.
   let ctx = {};
   let only;
   if (isHosted()) {
-    const bearer = readBearer(req.headers);
-    if (bearer.present) {
-      if (!bearer.notionToken) return sendUnauthorized(res, true);
-      ctx = { NOTION_API_KEY: bearer.notionToken };
-      only = CONNECTOR_TOOLS;
-    } else {
-      ctx = contextFromHeaders(req.headers);
-      const hasKeys = KEY_SETTINGS.some((k) => ctx[k]);
-      if (!hasKeys && isOAuthEnabled()) return sendUnauthorized(res);
+    if (!isOAuthEnabled()) {
+      return writeJson(res, 503, {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32000, message: 'Notion sign-in is not configured on this server.' },
+      });
     }
+    const bearer = readBearer(req.headers);
+    if (!bearer.present) return sendUnauthorized(res);
+    if (!bearer.notionToken) return sendUnauthorized(res, true);
+    ctx = { NOTION_API_KEY: bearer.notionToken };
+    only = CONNECTOR_TOOLS;
   }
 
   const server = createMcpServer({ only });
@@ -239,11 +238,16 @@ const startMcpServer = async () => {
     const host = isHosted() ? '0.0.0.0' : '127.0.0.1';
     httpServer.listen(CONFIG.port, host, () => {
       httpServer.removeListener('error', onError);
-      const toolNames = ALL_TOOLS.map((t) => t.name).join(', ');
+      const toolNames = ALL_TOOLS.filter((t) => !isHosted() || CONNECTOR_TOOLS.has(t.name))
+        .map((t) => t.name)
+        .join(', ');
       console.log(
         `[ramble-on MCP] Server running on ${host}:${CONFIG.port}${isHosted() ? ' (hosted mode)' : ''}`,
       );
       console.log(`[ramble-on MCP] Tools: ${toolNames}`);
+      if (isHosted() && !isOAuthEnabled()) {
+        console.warn('[ramble-on MCP] Hosted mode without Notion sign-in settings: /mcp answers 503.');
+      }
       resolve();
     });
   });

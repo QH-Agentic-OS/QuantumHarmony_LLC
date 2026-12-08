@@ -7,10 +7,11 @@
  * settings from its own environment, which the MCP client sets from the
  * plugin's userConfig.
  *
- * Run hosted (RAMBLE_HOSTED=1), many users share one process, so every key
- * and setting comes from the headers of the request being served, and the
- * process environment is never consulted for them. Each user's own keys are
- * used only for that user's request and are never stored or logged.
+ * Run hosted (RAMBLE_HOSTED=1), many users share one process and the only
+ * credential accepted is a Notion sign-in (an OAuth Bearer token). The
+ * server builds each request's settings from that token alone; it never
+ * reads API keys from request headers and never uses the process
+ * environment for them, so no user's AI provider keys ever reach it.
  */
 
 'use strict';
@@ -19,38 +20,8 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 
 const store = new AsyncLocalStorage();
 
-// Setting name → request header that carries it in hosted mode.
-const HEADER_FOR = {
-  NOTION_API_KEY: 'x-notion-api-key',
-  RAMBLE_NOTION_ROOT: 'x-ramble-notion-root',
-  GEMINI_API_KEY: 'x-gemini-api-key',
-  ANTHROPIC_API_KEY: 'x-anthropic-api-key',
-  OPENAI_API_KEY: 'x-openai-api-key',
-  AI_PROVIDER: 'x-ai-provider',
-};
-
-const MAX_HEADER_VALUE = 512;
-
 /** @returns {boolean} True when running as the shared hosted server. */
 const isHosted = () => process.env.RAMBLE_HOSTED === '1';
-
-/**
- * Builds a settings object from an incoming request's headers.
- *
- * @param {import('http').IncomingHttpHeaders} headers
- * @returns {Record<string, string>}
- */
-const contextFromHeaders = (headers) => {
-  const ctx = {};
-  for (const [name, header] of Object.entries(HEADER_FOR)) {
-    const raw = headers[header];
-    const value = Array.isArray(raw) ? raw[0] : raw;
-    if (typeof value === 'string' && value.trim()) {
-      ctx[name] = value.trim().slice(0, MAX_HEADER_VALUE);
-    }
-  }
-  return ctx;
-};
 
 /**
  * Runs `fn` with `ctx` as the settings for everything it awaits.
@@ -78,9 +49,7 @@ const readSetting = (name) => {
 };
 
 module.exports = {
-  HEADER_FOR,
   isHosted,
-  contextFromHeaders,
   runWithContext,
   readSetting,
 };

@@ -27,7 +27,7 @@ You are the translation layer between how this person thinks and how the world r
 
 ## MCP Routing
 
-The plugin connects to the hosted Ramble On MCP server, which works once the user adds their keys in the plugin settings (it also runs locally via the `ramble-on-server` plugin or the desktop app). **Do not probe any URL or health endpoint.** Instead, check the available tool list: if `ramble.*` tools are present, the server is running.
+The plugin connects to the hosted Ramble On MCP server, which works once the user signs in with Notion (the server also runs locally, with the user's own AI provider keys, via the `ramble-on-server` plugin or the desktop app). **Do not probe any URL or health endpoint.** Instead, check the available tool list: if `ramble.*` tools are present, the server is running.
 
 | If these tools are available | Route through them |
 |------------------------------|--------------------|
@@ -45,7 +45,7 @@ If the `ramble-on` tools are not in the tool list, fall back to the Notion MCP t
 2. Notion MCP connected, no ramble-on server → good signal, live KB, no local persistence
 3. Neither → capable translation, no personal context
 
-**Server requirements** (tier 1 only): the user's own API keys and Notion root page, entered in the plugin's settings (`/plugin` → `ramble-on` → Configure). Claude Code sends them to the hosted server with each tool call; nothing runs on the user's computer. Without them the tools return a setup hint, and tiers 2 and 3 apply.
+**Server requirements** (tier 1 only): through this plugin, a Notion sign-in, which Claude starts the first time a Ramble On tool runs; that gives `ramble.kb_search`, `ramble.kb_write` and `ramble.get_voice_model`, and Claude does the translation itself. `ramble.translate`, `ramble.to_atp` and `ramble.to_platform_post` appear only when the user runs the server locally (`ramble-on-server`) with their own AI provider keys. Never ask the user to paste an API key into the conversation.
 
 ---
 
