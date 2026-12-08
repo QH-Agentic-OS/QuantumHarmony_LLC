@@ -81,9 +81,9 @@ const form = (o) => ({ method: 'POST', headers: { 'content-type': 'application/x
   ok(r.status === 200 && tok2.access_token !== tok.access_token && notionCalls[1].body.grant_type === 'refresh_token' && notionCalls[1].body.refresh_token === 'ntn_refresh_1', 'refresh rotates via Notion refresh');
   r = await realFetch(`${B}/oauth/token`, form({ grant_type: 'refresh_token', refresh_token: tok.access_token }));
   ok(r.status === 400, 'access token not accepted as refresh token');
-  r = await mcp({ 'x-gemini-api-key': 'AIzaFAKE', 'x-ai-provider': 'gemini' });
-  ok(r.status === 200 && (await toolCount(r)) === 8, 'plugin key headers -> all 8 tools');
-  r = await mcp({ 'x-ai-provider': 'gemini' });
-  ok(r.status === 401, 'provider header alone (no keys) -> 401 sign-in');
+  r = await mcp({ 'x-gemini-api-key': 'AIzaFAKE', 'x-notion-api-key': 'ntn_FAKE', 'x-openai-api-key': 'sk-FAKE', 'x-anthropic-api-key': 'sk-ant-FAKE', 'x-ai-provider': 'gemini' });
+  ok(r.status === 401 && /resource_metadata=/.test(r.headers.get('www-authenticate')), 'key headers ignored -> 401 sign-in, no tools');
+  r = await mcp({ authorization: `Bearer ${tok2.access_token}`, 'x-gemini-api-key': 'AIzaFAKE' });
+  ok(r.status === 200 && (await toolCount(r)) === 3, 'Bearer plus key headers -> still only 3 Notion tools');
   process.exit();
 })().catch((e) => { console.error(e); process.exit(1); });

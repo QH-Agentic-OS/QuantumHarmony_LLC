@@ -62,7 +62,7 @@
       "name": "ramble-on-server",
       "source": "./plugins/ramble-on-server",
       "description": "Local alternative to Ramble On's hosted MCP server: Notion KB context, voice model, and AI-provider tools.",
-      "version": "1.6.0",
+      "version": "1.7.0",
       "author": {
         "name": "Quantum Harmony LLC"
       }

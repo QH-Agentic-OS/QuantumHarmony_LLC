@@ -99,7 +99,7 @@ The skill itself runs nothing. The hosted server is called only when Claude uses
 | Ramble On hosted server | `ramble-on-mcp.onrender.com` (Quantum Harmony LLC, on Render) | The tool's input and your sealed Notion sign-in, over HTTPS |
 | Notion | `api.notion.com` | Search queries, page IDs, and the text you ask it to write |
 
-The plugin holds no keys and sends none. Ramble On stores nothing: no database, no files, no copies of your input, output, or Notion sign-in, and no telemetry. Your Notion tokens travel encrypted inside the tokens Claude keeps for you. Full details are in the [privacy policy](PRIVACY.md).
+The plugin holds no keys and sends none, and the hosted server accepts none. Ramble On stores nothing: no database, no files, no copies of your input, output, or Notion sign-in, and no telemetry. Your Notion tokens travel encrypted inside the tokens Claude keeps for you. Full details are in the [privacy policy](PRIVACY.md).
 
 ## Running the server yourself
 

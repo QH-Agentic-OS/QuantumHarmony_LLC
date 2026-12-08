@@ -12,7 +12,7 @@ const { readSetting, isHosted } = require('./request-context.cjs');
 
 // Keys and per-user settings come from readSetting(): the process environment
 // that the MCP client sets from the plugin's userConfig when run locally, or
-// the request's headers when hosted (see request-context.cjs). The server
+// the Notion sign-in token when hosted (see request-context.cjs). The server
 // does not read .env files from the working directory, which in Claude Code is
 // the user's project and may hold unrelated credentials.
 

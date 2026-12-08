@@ -10,7 +10,7 @@ The Ramble On skill is instructions that Claude follows inside your conversation
 
 ## What the hosted server receives
 
-The plugin holds no API keys and sends none. When Claude calls one of the `ramble.*` tools, it sends the hosted server:
+The plugin holds no API keys and sends none, and the hosted server accepts none. When Claude calls one of the `ramble.*` tools, it sends the hosted server:
 
 - the tool's input, such as a Notion search query, a page ID, or text you ask it to write;
 - an access token that Claude holds for you after you sign in with Notion. Inside it, sealed so that only the Ramble On server can read it, is the Notion access that you granted on Notion's own consent screen, limited to the pages you chose there.

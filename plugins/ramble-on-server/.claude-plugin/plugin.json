@@ -1,7 +1,7 @@
 {
   "name": "ramble-on-server",
   "displayName": "Ramble On Server",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Local MCP server for the Ramble On skill: Notion KB context, voice-model retrieval, and AI-provider translation and transcription tools.",
   "author": {
     "name": "Quantum Harmony LLC"
