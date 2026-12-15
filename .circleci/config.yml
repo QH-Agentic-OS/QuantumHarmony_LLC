@@ -74,24 +74,20 @@ jobs:
               echo "GITHUB_CODE_SCANNING_TOKEN is not set; results are in this build's artifacts only."
               exit 0
             fi
-            python3 - \<<'PY'
-            import base64, glob, gzip, json, os, re, urllib.request
-            pr = re.search(r"/pull/(\d+)$", os.environ.get("CIRCLE_PULL_REQUEST", ""))
-            ref = f"refs/pull/{pr.group(1)}/head" if pr else f"refs/heads/{os.environ['CIRCLE_BRANCH']}"
-            repo = f"{os.environ['CIRCLE_PROJECT_USERNAME']}/{os.environ['CIRCLE_PROJECT_REPONAME']}"
-            for path in sorted(glob.glob(os.path.expanduser("~/codeql-results/*.sarif"))):
-                with open(path, "rb") as f:
-                    sarif = base64.b64encode(gzip.compress(f.read())).decode()
-                body = json.dumps({"commit_sha": os.environ["CIRCLE_SHA1"], "ref": ref,
-                                   "sarif": sarif, "tool_name": "CodeQL"}).encode()
-                req = urllib.request.Request(
-                    f"https://api.github.com/repos/{repo}/code-scanning/sarifs", data=body, method="POST",
-                    headers={"Authorization": f"Bearer {os.environ['GITHUB_CODE_SCANNING_TOKEN']}",
-                             "Accept": "application/vnd.github+json",
-                             "X-GitHub-Api-Version": "2022-11-28"})
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    print(os.path.basename(path), "->", resp.status, json.load(resp).get("id"))
-            PY
+            # upload-results waits for GitHub to process each analysis and
+            # exits non-zero if processing fails (e.g. default setup still on).
+            if [[ "${CIRCLE_PULL_REQUEST:-}" =~ /pull/([0-9]+)$ ]]; then
+              ref="refs/pull/${BASH_REMATCH[1]}/head"
+            else
+              ref="refs/heads/${CIRCLE_BRANCH}"
+            fi
+            for sarif in "$HOME"/codeql-results/*.sarif; do
+              echo "== uploading $(basename "$sarif") for $ref"
+              printf '%s' "$GITHUB_CODE_SCANNING_TOKEN" | "$HOME/tools/codeql/codeql" github upload-results \
+                --github-auth-stdin \
+                --repository="${CIRCLE_PROJECT_USERNAME}/${CIRCLE_PROJECT_REPONAME}" \
+                --ref="$ref" --commit="$CIRCLE_SHA1" --sarif="$sarif"
+            done
 
 workflows:
   code-scanning:
