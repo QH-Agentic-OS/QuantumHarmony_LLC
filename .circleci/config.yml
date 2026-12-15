@@ -1,0 +1,98 @@
+# CircleCI: CodeQL code scanning for this repo.
+#
+# Runs the same security-extended CodeQL queries GitHub's default setup ran,
+# but on CircleCI, so scans keep working when GitHub Actions is unavailable.
+# CodeQL is free here because the repo is public and Apache-2.0 licensed.
+#
+# Results are always stored as build artifacts (SARIF). They are also uploaded
+# to GitHub code scanning when the project has a GITHUB_CODE_SCANNING_TOKEN
+# environment variable (a token with code scanning write access to this repo).
+# GitHub rejects CodeQL uploads while its own "default setup" is switched on,
+# so turn that off in the repo's code security settings before relying on it.
+#
+# Findings do not fail the build, as with default setup; a broken scan does.
+# Branch/tag `filters:` blocks are deprecated, so nothing here uses them.
+version: 2.1
+
+parameters:
+  codeql_bundle:
+    type: string
+    default: "codeql-bundle-v2.27.2"
+    description: CodeQL bundle release tag from github/codeql-action.
+
+jobs:
+  codeql:
+    docker:
+      - image: cimg/python:3.12-node
+    resource_class: medium
+    environment:
+      # CodeQL language -> query pack name
+      CODEQL_LANGS: "python:python javascript-typescript:javascript actions:actions"
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - codeql-v1-<< pipeline.parameters.codeql_bundle >>
+      - run:
+          name: Install CodeQL bundle
+          command: |
+            if [ ! -x "$HOME/codeql/codeql" ]; then
+              curl -fsSL --retry 3 -o /tmp/codeql.tar.gz \
+                "https://github.com/github/codeql-action/releases/download/<< pipeline.parameters.codeql_bundle >>/codeql-bundle-linux64.tar.gz"
+              tar -xzf /tmp/codeql.tar.gz -C "$HOME"
+              rm /tmp/codeql.tar.gz
+            fi
+            "$HOME/codeql/codeql" version
+      - save_cache:
+          key: codeql-v1-<< pipeline.parameters.codeql_bundle >>
+          paths:
+            - ~/codeql
+      - run:
+          name: Analyze (security-extended)
+          no_output_timeout: 30m
+          command: |
+            set -euo pipefail
+            mkdir -p "$HOME/codeql-results"
+            for entry in $CODEQL_LANGS; do
+              lang="${entry%%:*}"; pack="${entry##*:}"
+              echo "== $lang"
+              "$HOME/codeql/codeql" database create "/tmp/codeql-db-$lang" \
+                --language="$lang" --source-root=. --overwrite
+              "$HOME/codeql/codeql" database analyze "/tmp/codeql-db-$lang" \
+                "codeql/${pack}-queries:codeql-suites/${pack}-security-extended.qls" \
+                --format=sarif-latest --sarif-category="/language:$lang" \
+                --output="$HOME/codeql-results/$lang.sarif"
+            done
+      - store_artifacts:
+          path: ~/codeql-results
+          destination: codeql
+      - run:
+          name: Upload results to GitHub code scanning
+          command: |
+            if [ -z "${GITHUB_CODE_SCANNING_TOKEN:-}" ]; then
+              echo "GITHUB_CODE_SCANNING_TOKEN is not set; results are in this build's artifacts only."
+              exit 0
+            fi
+            python3 - \<<'PY'
+            import base64, glob, gzip, json, os, re, urllib.request
+            pr = re.search(r"/pull/(\d+)$", os.environ.get("CIRCLE_PULL_REQUEST", ""))
+            ref = f"refs/pull/{pr.group(1)}/head" if pr else f"refs/heads/{os.environ['CIRCLE_BRANCH']}"
+            repo = f"{os.environ['CIRCLE_PROJECT_USERNAME']}/{os.environ['CIRCLE_PROJECT_REPONAME']}"
+            for path in sorted(glob.glob(os.path.expanduser("~/codeql-results/*.sarif"))):
+                with open(path, "rb") as f:
+                    sarif = base64.b64encode(gzip.compress(f.read())).decode()
+                body = json.dumps({"commit_sha": os.environ["CIRCLE_SHA1"], "ref": ref,
+                                   "sarif": sarif, "tool_name": "CodeQL"}).encode()
+                req = urllib.request.Request(
+                    f"https://api.github.com/repos/{repo}/code-scanning/sarifs", data=body, method="POST",
+                    headers={"Authorization": f"Bearer {os.environ['GITHUB_CODE_SCANNING_TOKEN']}",
+                             "Accept": "application/vnd.github+json",
+                             "X-GitHub-Api-Version": "2022-11-28"})
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    print(os.path.basename(path), "->", resp.status, json.load(resp).get("id"))
+            PY
+
+workflows:
+  code-scanning:
+    jobs:
+      - codeql
