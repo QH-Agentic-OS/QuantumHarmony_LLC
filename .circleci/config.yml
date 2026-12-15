@@ -32,21 +32,21 @@ jobs:
       - checkout
       - restore_cache:
           keys:
-            - codeql-v1-<< pipeline.parameters.codeql_bundle >>
+            - codeql-v2-<< pipeline.parameters.codeql_bundle >>
       - run:
           name: Install CodeQL bundle
           command: |
-            if [ ! -x "$HOME/codeql/codeql" ]; then
+            if [ ! -x "$HOME/tools/codeql/codeql" ]; then
               curl -fsSL --retry 3 -o /tmp/codeql.tar.gz \
                 "https://github.com/github/codeql-action/releases/download/<< pipeline.parameters.codeql_bundle >>/codeql-bundle-linux64.tar.gz"
-              tar -xzf /tmp/codeql.tar.gz -C "$HOME"
+              mkdir -p "$HOME/tools" && tar -xzf /tmp/codeql.tar.gz -C "$HOME/tools"
               rm /tmp/codeql.tar.gz
             fi
-            "$HOME/codeql/codeql" version
+            "$HOME/tools/codeql/codeql" version
       - save_cache:
-          key: codeql-v1-<< pipeline.parameters.codeql_bundle >>
+          key: codeql-v2-<< pipeline.parameters.codeql_bundle >>
           paths:
-            - ~/codeql
+            - ~/tools/codeql
       - run:
           name: Analyze (security-extended)
           no_output_timeout: 30m
@@ -56,10 +56,11 @@ jobs:
             for entry in $CODEQL_LANGS; do
               lang="${entry%%:*}"; pack="${entry##*:}"
               echo "== $lang"
-              "$HOME/codeql/codeql" database create "/tmp/codeql-db-$lang" \
+              "$HOME/tools/codeql/codeql" database create "/tmp/codeql-db-$lang" \
                 --language="$lang" --source-root=. --overwrite
-              "$HOME/codeql/codeql" database analyze "/tmp/codeql-db-$lang" \
+              "$HOME/tools/codeql/codeql" database analyze "/tmp/codeql-db-$lang" \
                 "codeql/${pack}-queries:codeql-suites/${pack}-security-extended.qls" \
+                --ram=3072 --threads=0 \
                 --format=sarif-latest --sarif-category="/language:$lang" \
                 --output="$HOME/codeql-results/$lang.sarif"
             done
