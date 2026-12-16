@@ -164,9 +164,11 @@ def main():
     service.store().require_ready()
     token = load_token(db_path.parent)
     service.store().health()
-    with ThreadingHTTPServer(
-        ("0.0.0.0", int(os.environ.get("PORT", "10000"))), Handler
-    ) as server:
+    # The hosted service runs in a container whose platform routes traffic to
+    # PORT on every interface, so it must bind all of them. Every API route is
+    # behind the bearer token and the same-origin check above.
+    bind = ("0.0.0.0", int(os.environ.get("PORT", "10000")))  # nosec B104
+    with ThreadingHTTPServer(bind, Handler) as server:
         server.access_token = token
         print("Prove hosted dashboard/API ready; authentication enabled", flush=True)
         server.serve_forever()

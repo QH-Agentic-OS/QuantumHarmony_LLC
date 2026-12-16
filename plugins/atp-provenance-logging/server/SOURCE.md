@@ -1,8 +1,9 @@
 # Source of server/ and ui/
 
-Synced from the Prove repository, branch
-`fix/local-origin-guard-and-content-digests` at commit `045421b`
-(QH-Agentic-OS/prove#12, draft). Fixes found in review here are made in Prove
+Synced from the Prove repository: main as of #12, plus
+`hosted_service.py`, `provenance_core.py`, `provenance_schema.py` and
+`provenance_service.py` from branch `ci/bandit` at commit `794f634`
+(QH-Agentic-OS/prove#16, Bandit findings fixed). Fixes found in review here are made in Prove
 first and copied back, so the two copies do not drift.
 
 Identical to Prove: `atp_hooks.py`, `hosted_service.py`, `provenance_core.py`,

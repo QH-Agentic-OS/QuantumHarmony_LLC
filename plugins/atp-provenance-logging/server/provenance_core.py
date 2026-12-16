@@ -1055,8 +1055,10 @@ class ProvenanceStore:
         updates = [f"{name}_ref=?", "updated_at=?"] + [
             f"{stale}_ref=NULL" for stale in LAYER_ORDER[idx + 1 :]
         ]
+        # Column names come only from LAYER_ORDER (name was checked against it
+        # with LAYER_ORDER.index above); every value is a bound parameter.
         conn.execute(
-            "UPDATE manifest_bindings SET "
+            "UPDATE manifest_bindings SET "  # nosec B608
             + ", ".join(updates)
             + " WHERE manifest_binding_id=?",
             (layer_hash, bound_at, binding_id),
