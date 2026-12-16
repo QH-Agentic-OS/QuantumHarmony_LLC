@@ -397,6 +397,12 @@ def _patch_artifacts(patch: str, root: str | None) -> list[dict]:
     return out
 
 
+# Codex writes a command's exit status into the output text it shows the
+# model ("Process exited with code N" for exec_command; "Exit code: N" in the
+# older shell format), or into JSON metadata for the older shell tool.
+_EXIT_TEXT = re.compile(r"^(?:Process exited with code|Exit code:)\s*(-?\d+)\s*$", re.MULTILINE)
+
+
 def _codex_output_failed(output: Any) -> bool:
     data = _decode_arg(output)
     if isinstance(data, dict):
@@ -404,8 +410,12 @@ def _codex_output_failed(output: Any) -> bool:
         code = meta.get("exit_code")
         if isinstance(code, int) and code != 0:
             return True
-        return data.get("success") is False
-    return False
+        if data.get("success") is False:
+            return True
+        data = data.get("output")
+    text = "\n".join(_texts(data)) if isinstance(data, (str, list)) else ""
+    found = _EXIT_TEXT.search(text)
+    return bool(found) and int(found.group(1)) != 0
 
 
 def normalize_codex_record(record: dict, root: str | None, step_index: int) -> dict:
@@ -528,6 +538,25 @@ def normalize_gemini_record(record: dict, root: str | None, step_index: int) -> 
         return step
     if "$set" in record:
         step.update(step_type="metadata_update", **_content_fields(record["$set"]))
+        return step
+    if "$patch" in record:
+        # History rewritten in place: message and tool-result replacements,
+        # removals and a new order. Ids are kept so the ledger shows which
+        # captured messages changed; replacement content is only digested.
+        patch = record["$patch"] if isinstance(record["$patch"], dict) else {}
+        updates = [u for u in patch.get("updates") or [] if isinstance(u, dict)]
+        if patch.get("id"):
+            updates.insert(0, patch)
+        step.update(step_type="history_patch", **_content_fields(record["$patch"]))
+        refs = step.setdefault("harness_refs", {})
+        refs["updated_ids"] = bounded([u.get("id") for u in updates if isinstance(u.get("id"), str)])
+        refs["tool_call_ids"] = bounded([
+            c.get("id") for u in updates for c in (u.get("toolCalls") or [])
+            if isinstance(c, dict) and isinstance(c.get("id"), str)
+        ])
+        for key in ("removeIds", "orderIds"):
+            if isinstance(patch.get(key), list):
+                refs[key] = bounded([i for i in patch[key] if isinstance(i, str)])
         return step
     kind = record.get("type")
     if not isinstance(kind, str):

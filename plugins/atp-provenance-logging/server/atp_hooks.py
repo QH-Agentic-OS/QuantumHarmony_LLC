@@ -311,6 +311,8 @@ def get_register_session(hook: dict) -> dict | None:
         "session_id": session_id,
         "agent": AGENT,
         "workspace_root": cwd,
+        # The session's own transcript; any other file is a sub-agent's.
+        "main_transcript": hook.get("transcript_path"),
         "trajectories": {},
     }
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -546,13 +548,34 @@ def cmd_session_start(hook: dict) -> int:
     return 0
 
 
-def _trajectory_for(hook: dict, state: dict) -> tuple[str, str | None]:
+def _tid_for_path(state: dict, path: str, label: str | None) -> str:
+    """One trajectory per transcript file, fixed the first time the file is seen.
+
+    Identity follows the file, never the payload: under Codex a SubagentStop
+    names the stopping child in ``agent_id`` while ``transcript_path`` is its
+    parent's rollout, so an ``agent_id`` only labels a file it belongs to.
+    """
+    paths = state.setdefault("transcript_trajectories", {})
+    if path in paths:
+        return paths[path]
+    label = label or "file-" + hashlib.sha256(path.encode()).hexdigest()[:12]
+    label = re.sub(r"[^A-Za-z0-9._~@-]", "-", str(label))[:60]
+    tid = f"{_main_tid(state)}:{label}"
+    if tid in paths.values():  # the label is taken by another file
+        tid = f"{tid}-{hashlib.sha256(path.encode()).hexdigest()[:8]}"
+    paths[path] = tid
+    _save_state(state)
+    return tid
+
+
+def _trajectory_for(hook: dict, state: dict, own_agent: bool = True) -> tuple[str, str | None]:
     """Which trajectory a hook's transcript belongs to.
 
     The first transcript seen is the main one. Codex runs hooks inside
-    sub-agents with the sub-agent's own rollout file (and an ``agent_id``);
+    sub-agents with the sub-agent's own rollout file (and its ``agent_id``);
     any other transcript file is recorded as its own trajectory linked to
-    the main one, so two files never share one byte cursor.
+    the main one, so two files never share one byte cursor. ``own_agent``
+    is False when ``agent_id`` names some other agent than the file's.
     """
     path = hook.get("transcript_path")
     if path and not state.get("main_transcript"):
@@ -560,19 +583,23 @@ def _trajectory_for(hook: dict, state: dict) -> tuple[str, str | None]:
         _save_state(state)
     if not path or path == state.get("main_transcript"):
         return _main_tid(state), None
-    label = hook.get("agent_id") or "file-" + hashlib.sha256(path.encode()).hexdigest()[:12]
-    label = re.sub(r"[^A-Za-z0-9._~@-]", "-", str(label))[:60]
-    return f"{_main_tid(state)}:{label}", _main_tid(state)
+    return _tid_for_path(state, path, hook.get("agent_id") if own_agent else None), _main_tid(state)
 
 
-def _capture(hook: dict, state: dict) -> bool:
+def _capture(hook: dict, state: dict, own_agent: bool = True) -> bool:
     """Transcript-mode capture for any hook event in the main session."""
-    tid, parent_ref = _trajectory_for(hook, state)
+    tid, parent_ref = _trajectory_for(hook, state, own_agent)
     if parent_ref:
-        ok = _ingest_transcript(state, hook.get("transcript_path"), tid, parent_agent_ref=parent_ref,
-                                model=hook.get("model"))
-        if not ok:
-            _warn("sub-agent transcript ingest failed; the next hook will resend from the last receipt")
+        path = hook.get("transcript_path")
+        _retry_pending_subagents(state)
+        ok = _ingest_transcript(state, path, tid, parent_agent_ref=parent_ref, model=hook.get("model"))
+        if ok:
+            state.get("pending_subagents", {}).pop(tid, None)
+        else:
+            # Later hooks may only carry the main transcript: queue this one.
+            state.setdefault("pending_subagents", {})[tid] = path
+            _warn("sub-agent transcript ingest failed; it will be resent on the next hook")
+        _save_state(state)
         return ok
     ok = _ingest_transcript(state, hook.get("transcript_path"), _main_tid(state), model=hook.get("model"))
     if not ok and not state.get("trajectory_id") and (_LAST_INGEST_ERROR or "").startswith(
@@ -732,9 +759,8 @@ def cmd_subagent_stop(hook: dict) -> int:
     if state is None or CAPTURE != "transcript":
         return 0
     path = hook.get("agent_transcript_path")
-    agent = re.sub(r"[^A-Za-z0-9._~@-]", "-", str(hook.get("agent_id") or "subagent"))[:60]
     if path:
-        trajectory_id = f"{_main_tid(state)}:{agent}"
+        trajectory_id = _tid_for_path(state, path, str(hook.get("agent_id") or "subagent"))
         ok = _ingest_transcript(
             state,
             path,
@@ -745,7 +771,8 @@ def cmd_subagent_stop(hook: dict) -> int:
             state.setdefault("pending_subagents", {})[trajectory_id] = path
             _save_state(state)
             _warn("sub-agent transcript ingest failed; it will be resent on the next hook")
-    _capture(hook, state)
+    # transcript_path is the parent's file here; agent_id names the child.
+    _capture(hook, state, own_agent=False)
     return 0
 
 
