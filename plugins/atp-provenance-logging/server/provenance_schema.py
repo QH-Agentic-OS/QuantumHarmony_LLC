@@ -135,7 +135,10 @@ def _evidence(conn, tables):
         quoted = lambda values: ','.join('"' + v.replace('"', '""') + '"' for v in values)
         digest = hashlib.sha256()
         count = 0
-        for row in conn.execute(f'SELECT {quoted(names)} FROM "{table}" ORDER BY {quoted(ordering)}'):
+        # Identifiers come from the database's own sqlite_master/table_info and
+        # are quoted with doubled quotes; there are no values to bind.
+        sql = f'SELECT {quoted(names)} FROM {quoted([table])} ORDER BY {quoted(ordering)}'  # nosec B608
+        for row in conn.execute(sql):
             for value in row:
                 data = repr(value).encode('utf-8')
                 digest.update(len(data).to_bytes(8, 'big')); digest.update(data)

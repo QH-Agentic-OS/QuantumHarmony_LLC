@@ -390,25 +390,46 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "not found"})
 
 
-def probe(host: str, port: int, timeout: float = 1.0) -> str:
-    """Is something on this port, and is it us? Returns 'ours' | 'foreign' | 'free'."""
-    import socket
-    import urllib.error
-    import urllib.request
+def _probe_target(host: str) -> str:
+    """The address to reach a server bound to `host`: loopback for a wildcard bind."""
+    import ipaddress
 
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.settimeout(timeout)
-        if sock.connect_ex(("127.0.0.1" if host == "0.0.0.0" else host, port)) != 0:
-            return "free"
     try:
-        with urllib.request.urlopen(
-            f"http://127.0.0.1:{port}/health", timeout=timeout
-        ) as r:
-            if json.loads(r.read()).get("service") == "atp-provenance":
-                return "ours"
-    except (urllib.error.URLError, json.JSONDecodeError, OSError, KeyError):
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return host or "127.0.0.1"  # a hostname, or empty meaning all interfaces
+    if ip.is_unspecified:  # 0.0.0.0 or ::
+        return "::1" if ip.version == 6 else "127.0.0.1"
+    return str(ip)
+
+
+def probe(host: str, port: int, timeout: float = 1.0) -> str:
+    """Is something on this port, and is it us? Returns 'ours' | 'foreign' | 'free'.
+
+    Uses http.client directly, so the check never goes through a proxy from the
+    environment (HTTP_PROXY) and can only speak plain HTTP to this one address.
+    """
+    import http.client
+    import socket
+
+    target = _probe_target(host)
+    try:
+        with socket.create_connection((target, port), timeout=timeout):
+            pass
+    except OSError:
+        return "free"
+    conn = http.client.HTTPConnection(target, port, timeout=timeout)
+    try:
+        conn.request("GET", "/health")
+        resp = conn.getresponse()
+        if resp.status == 200 and json.loads(resp.read()).get("service") == "atp-provenance":
+            return "ours"
+    except (OSError, http.client.HTTPException, ValueError, AttributeError):
         # Something holds the port but does not answer /health like Prove.
         return "foreign"
+    finally:
+        conn.close()
+    return "foreign"
     return "foreign"
 
 
