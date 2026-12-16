@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Claude Code hook glue: mirror every session event into the provenance service.
+"""Agent hook glue: mirror every session event into the provenance service.
+
+Works for Claude Code, OpenAI Codex CLI and Gemini CLI: all three run command
+hooks with a JSON payload on stdin that names the session and the path of the
+harness's own transcript. Pick the agent with ``--agent claude|codex|gemini``
+after the command (or PROVENANCE_AGENT); Claude Code is the default.
 
 This is the deterministic leg of full-session ATP provenance. The
 atp-provenance-logging skill documents the transport (the agent POSTs
@@ -10,12 +15,15 @@ moment each event actually happens. They ADD a writer — no existing write
 path (handshakes YAML, tool-server JSONL, MCP tools) is replaced.
 
 Wiring (.claude/settings.json in this repo; hooks/hooks.json via
-scripts/prove_hook.py in the marketplace plugin):
-  SessionStart      -> session-start   mint root + bind 4 manifest layers
-  UserPromptSubmit  -> user-prompt     ingest new transcript records
-  PostToolUse       -> post-tool       ingest new transcript records
-  Stop              -> stop            ingest new transcript records
-  SubagentStop      -> subagent-stop   ingest the sub-agent's transcript
+scripts/prove_hook.py in the marketplace plugin; see AGENT_HOOKS.md for
+Codex and Gemini CLI):
+  Claude / Codex      Gemini CLI
+  SessionStart        SessionStart  -> session-start   mint root + bind 4 manifest layers
+  UserPromptSubmit    BeforeAgent   -> user-prompt     ingest new transcript records
+  PostToolUse         AfterTool     -> post-tool       ingest new transcript records
+  Stop                AfterAgent    -> stop            ingest new transcript records
+  SubagentStop        -             -> subagent-stop   ingest the sub-agent's transcript
+  SessionEnd          SessionEnd    -> session-end     ingest the last records
 
 Capture mode (PROVENANCE_CAPTURE):
   transcript (default)  the hook forwards the harness's own transcript bytes
@@ -23,6 +31,11 @@ Capture mode (PROVENANCE_CAPTURE):
                         into a step. The agent never chooses what is logged.
   summary               legacy behaviour: the hook composes one short child
                         log per event via POST /log.
+
+Lock (PROVENANCE_LOCK_CAPTURE=1, off by default): after registering a
+session the hook turns on Prove's capture policy for its binding, so /log
+refuses anything the agent posts for that session. It cannot be undone for
+that session, and manual ATP markers (prove_log.py) for it are refused too.
 
 State: <STATE_DIR>/<session_id>.json holds {root_prov_id, binding_id, cursors}.
 SessionStart is idempotent — an existing state file is reused, never re-bound
@@ -32,7 +45,9 @@ Failure posture: fail-soft. Hooks always exit 0 so a provenance outage never
 blocks the session; the outage is surfaced via systemMessage. Set
 PROVENANCE_STRICT=1 for the skill's halt-and-alert posture: session-start
 exits 2, and user-prompt exits 2 (refusing the prompt) when registration or
-transcript capture fails.
+transcript capture fails. Exit 2 is only ever used at those two points, with
+the reason on stderr: Stop/AfterAgent treat exit 2 as "keep going", so a stop
+hook never returns it.
 """
 
 from __future__ import annotations
@@ -51,6 +66,33 @@ from provenance_http import open_provenance_request
 SERVICE = os.environ.get("PROVENANCE_SERVICE_URL", "http://localhost:8787").rstrip("/")
 STRICT = os.environ.get("PROVENANCE_STRICT", "0") == "1"
 CAPTURE = os.environ.get("PROVENANCE_CAPTURE", "transcript")
+LOCK_CAPTURE = os.environ.get("PROVENANCE_LOCK_CAPTURE", "0") == "1"
+
+# What differs between agents: who they are in the ledger, their transcript
+# format and which instructions file describes the project.
+AGENTS = {
+    "claude": {
+        "agent_id": "claude-code",
+        "harness": "claude_code_jsonl",
+        "instructions": "CLAUDE.md",
+        "project_env": "CLAUDE_PROJECT_DIR",
+    },
+    "codex": {
+        "agent_id": "codex",
+        "harness": "codex_rollout_jsonl",
+        "instructions": "AGENTS.md",
+        "project_env": None,
+    },
+    "gemini": {
+        "agent_id": "gemini-cli",
+        "harness": "gemini_session_jsonl",
+        "instructions": "GEMINI.md",
+        "project_env": "GEMINI_PROJECT_DIR",
+    },
+}
+AGENT = os.environ.get("PROVENANCE_AGENT", "claude")
+if AGENT not in AGENTS:
+    AGENT = "claude"
 CHUNK_BYTES = 512 * 1024
 # One record larger than CHUNK_BYTES gets a single larger read, kept well
 # under the service's 1.5 MiB chunk / 2 MiB body limits after JSON escaping.
@@ -156,12 +198,30 @@ def _post_status(path: str, payload: dict, timeout: float = 10) -> tuple[int, di
         return 0, None
 
 
+_WARNINGS: list[str] = []
+
+
 def _warn(msg: str) -> None:
-    print(json.dumps({"systemMessage": f"atp provenance: {msg}"}))
+    """Collected and printed once: Codex and Gemini parse stdout as one JSON object."""
+    if msg not in _WARNINGS:
+        _WARNINGS.append(msg)
 
 
-def _state_path(session_id: str) -> Path:
-    return STATE_DIR / f"{session_id}.json"
+def _flush_warnings() -> None:
+    if _WARNINGS:
+        print(json.dumps({"systemMessage": "atp provenance: " + "; ".join(_WARNINGS)}))
+        _WARNINGS.clear()
+
+
+def _profile(state: dict | None = None) -> dict:
+    return AGENTS[(state or {}).get("agent") or AGENT]
+
+
+def _state_path(session_id: str, agent: str | None = None) -> Path:
+    agent = agent or AGENT
+    # Claude keeps its original file name so existing sessions carry on.
+    name = session_id if agent == "claude" else f"{AGENTS[agent]['agent_id']}-{session_id}"
+    return STATE_DIR / f"{name}.json"
 
 
 def _load_state(session_id: str) -> dict | None:
@@ -181,22 +241,25 @@ def get_register_session(hook: dict) -> dict | None:
     if existing and existing.get("root_prov_id") and existing.get("binding_id"):
         return existing
 
-    binding_id = f"claude-code-{session_id}"
+    profile = _profile()
+    agent_id = profile["agent_id"]
+    binding_id = f"{agent_id}-{session_id}"
     cwd = hook.get("cwd") or str(REPO)
     # Hash the instructions of the project being worked on, not of this folder.
-    claude_md = Path(os.environ.get("CLAUDE_PROJECT_DIR") or cwd) / "CLAUDE.md"
+    project = (os.environ.get(profile["project_env"]) if profile["project_env"] else None) or cwd
+    instructions = Path(project) / profile["instructions"]
     instruction_hash = (
-        hashlib.sha256(claude_md.read_bytes()).hexdigest()
-        if claude_md.exists()
+        hashlib.sha256(instructions.read_bytes()).hexdigest()
+        if instructions.is_file()
         else None
     )
     parent_ref = None
     layers = [
-        ("declaration", {"identity": {"agent_id": "claude-code"}}),
+        ("declaration", {"identity": {"agent_id": agent_id}}),
         (
             "version",
             {
-                "component_id": "claude-code-session",
+                "component_id": f"{agent_id}-session",
                 "build_inputs": {"instruction_hash": instruction_hash},
             },
         ),
@@ -211,7 +274,7 @@ def get_register_session(hook: dict) -> dict | None:
         (
             "route",
             {
-                "model": {"id": hook.get("model") or "claude-code"},
+                "model": {"id": hook.get("model") or agent_id},
                 "health": {"capacity_state": "not_polled", "last_verified": None},
             },
         ),
@@ -233,11 +296,11 @@ def get_register_session(hook: dict) -> dict | None:
     mint = _post(
         "/mint",
         {
-            "agent_id": "claude-code",
-            "actor": "claude-code",
+            "agent_id": agent_id,
+            "actor": agent_id,
             "model": hook.get("model"),
-            "atp_context": f"claude-code session {session_id} in {cwd}",
-            "tags": ["claude-code", "session", "hook-minted"],
+            "atp_context": f"{agent_id} session {session_id} in {cwd}",
+            "tags": [agent_id, "session", "hook-minted"],
         },
     )
     if not mint:
@@ -246,6 +309,7 @@ def get_register_session(hook: dict) -> dict | None:
         "root_prov_id": mint["prov_id"],
         "binding_id": binding_id,
         "session_id": session_id,
+        "agent": AGENT,
         "workspace_root": cwd,
         "trajectories": {},
     }
@@ -254,12 +318,35 @@ def get_register_session(hook: dict) -> dict | None:
     return state
 
 
+def _ensure_lock(state: dict) -> None:
+    """Opt-in: make Prove refuse agent-written /log entries for this session.
+
+    Only in transcript mode (summary mode writes through /log itself). The
+    policy is monotonic, so a repeat call is harmless; it is retried on
+    each hook until Prove confirms it.
+    """
+    if not LOCK_CAPTURE or state.get("capture_locked"):
+        return
+    if CAPTURE != "transcript":
+        _warn("PROVENANCE_LOCK_CAPTURE needs transcript capture; session not locked")
+        return
+    resp = _post("/capture/policy", {
+        "manifest_binding_id": state["binding_id"],
+        "require_harness_capture": True,
+    })
+    if resp and resp.get("require_harness_capture") is True:
+        state["capture_locked"] = True
+        _save_state(state)
+    else:
+        _warn("could not lock this session to harness capture; will retry on the next hook")
+
+
 def _log_child(state: dict, **fields) -> bool:
     payload = {
         "parent_prov_id": state["root_prov_id"],
         "manifest_binding_id": state["binding_id"],
-        "agent_id": "claude-code",
-        "actor": "claude-code",
+        "agent_id": _profile(state)["agent_id"],
+        "actor": _profile(state)["agent_id"],
         **fields,
     }
     return _post("/log", payload) is not None
@@ -267,7 +354,7 @@ def _log_child(state: dict, **fields) -> bool:
 
 def _save_state(state: dict) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    _state_path(state["session_id"]).write_text(json.dumps(state, indent=2))
+    _state_path(state["session_id"], state.get("agent")).write_text(json.dumps(state, indent=2))
 
 
 _LAST_INGEST_ERROR: str | None = None
@@ -278,9 +365,9 @@ def payload_base(state: dict, trajectory_id: str, parent_agent_ref: str | None, 
         "parent_prov_id": state["root_prov_id"],
         "manifest_binding_id": state["binding_id"],
         "trajectory_id": trajectory_id,
-        "harness": "claude_code_jsonl",
+        "harness": _profile(state)["harness"],
         "workspace_root": state.get("workspace_root"),
-        "agent_id": "claude-code",
+        "agent_id": _profile(state)["agent_id"],
         "session_id": state["session_id"],
     }
     if parent_agent_ref:
@@ -359,8 +446,15 @@ def _ingest_transcript(
     names the offset it expects and the hook resumes from there, so an outage
     loses nothing: the next hook simply sends a longer delta.
     """
+    global _LAST_INGEST_ERROR
     if not transcript_path or not Path(transcript_path).is_file():
         return True
+    if _profile(state)["harness"] == "gemini_session_jsonl" and not transcript_path.endswith(".jsonl"):
+        # Older Gemini CLI versions rewrite one JSON file in place, so there
+        # is no append-only byte stream to chain.
+        _LAST_INGEST_ERROR = "this Gemini CLI rewrites its session file in place; update Gemini CLI"
+        return False
+    _LAST_INGEST_ERROR = None
     cursors = state.setdefault("trajectories", {})
     cursor = cursors.setdefault(trajectory_id, {"offset": 0, "chain": None})
     retried = False
@@ -401,7 +495,6 @@ def _ingest_transcript(
                 progressed = True
                 break  # restart iteration from the offset the service expects
             if status != 200 or not body:
-                global _LAST_INGEST_ERROR
                 _LAST_INGEST_ERROR = (body or {}).get("error") if isinstance(body, dict) else None
                 _save_state(state)
                 return False
@@ -435,19 +528,52 @@ def _ingest_transcript(
 def _require_state(hook: dict) -> dict | None:
     """Load state; hooks can race SessionStart, so fall back to registering."""
     session_id = hook.get("session_id") or "unknown-session"
-    return _load_state(session_id) or get_register_session(hook)
+    state = _load_state(session_id) or get_register_session(hook)
+    if state is not None:
+        _ensure_lock(state)
+    return state
 
 
 def cmd_session_start(hook: dict) -> int:
     state = get_register_session(hook)
     if state is None:
         _warn("service unreachable at session start; session not mirrored")
-        return 2 if STRICT else 0
+        if STRICT:
+            print("atp provenance (strict): could not register this session with Prove", file=sys.stderr)
+            return 2
+        return 0
+    _ensure_lock(state)
     return 0
+
+
+def _trajectory_for(hook: dict, state: dict) -> tuple[str, str | None]:
+    """Which trajectory a hook's transcript belongs to.
+
+    The first transcript seen is the main one. Codex runs hooks inside
+    sub-agents with the sub-agent's own rollout file (and an ``agent_id``);
+    any other transcript file is recorded as its own trajectory linked to
+    the main one, so two files never share one byte cursor.
+    """
+    path = hook.get("transcript_path")
+    if path and not state.get("main_transcript"):
+        state["main_transcript"] = path
+        _save_state(state)
+    if not path or path == state.get("main_transcript"):
+        return _main_tid(state), None
+    label = hook.get("agent_id") or "file-" + hashlib.sha256(path.encode()).hexdigest()[:12]
+    label = re.sub(r"[^A-Za-z0-9._~@-]", "-", str(label))[:60]
+    return f"{_main_tid(state)}:{label}", _main_tid(state)
 
 
 def _capture(hook: dict, state: dict) -> bool:
     """Transcript-mode capture for any hook event in the main session."""
+    tid, parent_ref = _trajectory_for(hook, state)
+    if parent_ref:
+        ok = _ingest_transcript(state, hook.get("transcript_path"), tid, parent_agent_ref=parent_ref,
+                                model=hook.get("model"))
+        if not ok:
+            _warn("sub-agent transcript ingest failed; the next hook will resend from the last receipt")
+        return ok
     ok = _ingest_transcript(state, hook.get("transcript_path"), _main_tid(state), model=hook.get("model"))
     if not ok and not state.get("trajectory_id") and (_LAST_INGEST_ERROR or "").startswith(
         "trajectory_id belongs to another root"
@@ -459,7 +585,8 @@ def _capture(hook: dict, state: dict) -> bool:
         _save_state(state)
         ok = _ingest_transcript(state, hook.get("transcript_path"), _main_tid(state), model=hook.get("model"))
     if not ok:
-        _warn("transcript ingest failed; the next hook will resend from the last receipt")
+        detail = f" ({_LAST_INGEST_ERROR})" if _LAST_INGEST_ERROR else ""
+        _warn(f"transcript ingest failed{detail}; the next hook will resend from the last receipt")
     _retry_pending_subagents(state)
     return ok
 
@@ -553,9 +680,11 @@ def cmd_stop(hook: dict) -> int:
     if CAPTURE == "transcript":
         _capture(hook, state)
         return 0
-    text = ""
+    # Codex gives the reply as last_assistant_message, Gemini as prompt_response.
+    text = hook.get("last_assistant_message") or hook.get("prompt_response") or ""
+    text = text if isinstance(text, str) else ""
     tp = hook.get("transcript_path")
-    if tp and Path(tp).exists():
+    if not text and tp and Path(tp).exists():
         try:
             with open(tp, encoding="utf-8") as f:
                 for line in f:
@@ -620,28 +749,58 @@ def cmd_subagent_stop(hook: dict) -> int:
     return 0
 
 
+def cmd_session_end(hook: dict) -> int:
+    """Pick up the records written after the last Stop."""
+    state = _load_state(hook.get("session_id") or "unknown-session")
+    if state is not None and CAPTURE == "transcript":
+        _capture(hook, state)
+    return 0
+
+
 COMMANDS = {
     "session-start": cmd_session_start,
     "user-prompt": cmd_user_prompt,
     "post-tool": cmd_post_tool,
     "stop": cmd_stop,
     "subagent-stop": cmd_subagent_stop,
+    "session-end": cmd_session_end,
 }
+# Only these may block, and only in strict mode: refusing a session or a
+# prompt is what strict asks for. Exit 2 from a Stop/AfterAgent hook would
+# make the agent keep going instead.
+BLOCKING = {"session-start", "user-prompt"}
+
+
+def _parse_args(argv: list[str]) -> str | None:
+    """``<command> [--agent claude|codex|gemini]``; sets AGENT."""
+    global AGENT
+    for n, arg in enumerate(argv):
+        if arg == "--agent" or arg.startswith("--agent="):
+            value = arg.split("=", 1)[1] if "=" in arg else (argv[n + 1] if n + 1 < len(argv) else "")
+            if value in AGENTS:
+                AGENT = value
+    commands = [a for a in argv if a in COMMANDS]
+    return commands[0] if commands else None
 
 
 def main() -> int:
-    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:
-        print(f"usage: atp_hooks.py {{{'|'.join(COMMANDS)}}}", file=sys.stderr)
+    command = _parse_args(sys.argv[1:])
+    if command is None:
+        print(f"usage: atp_hooks.py {{{'|'.join(COMMANDS)}}} [--agent {'|'.join(AGENTS)}]", file=sys.stderr)
         return 0  # never block the session on bad wiring
     try:
         hook = json.load(sys.stdin)
     except (json.JSONDecodeError, OSError):
         hook = {}
     try:
-        return COMMANDS[sys.argv[1]](hook)
+        code = COMMANDS[command](hook)
     except Exception as exc:  # noqa: BLE001 — a hook crash must not block the session
-        _warn(f"hook error ({sys.argv[1]}): {exc}")
-        return 2 if STRICT else 0
+        _warn(f"hook error ({command}): {exc}")
+        code = 2 if STRICT and command in BLOCKING else 0
+        if code:
+            print(f"atp provenance (strict): hook error ({command}): {exc}", file=sys.stderr)
+    _flush_warnings()
+    return code if command in BLOCKING else 0
 
 
 if __name__ == "__main__":

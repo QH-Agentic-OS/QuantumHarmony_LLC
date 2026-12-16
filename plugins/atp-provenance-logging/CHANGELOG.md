@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+- **Codex CLI and Gemini CLI capture.** Prove parses Codex rollout files and
+  Gemini CLI session files into steps, like Claude Code transcripts. Their
+  hooks call `prove_hook.py <event> --agent codex|gemini`;
+  `prove_local.py hooks codex|gemini` prints the settings to paste. Options
+  come from `PROVE_<SETTING>` environment variables outside Claude Code.
+- **`lock_capture` setting** (off by default): lock each new session so
+  Prove refuses anything the agent posts to `/log` itself.
+- **Session end captures the last records** written after the final Stop.
+- Stop hooks never exit 2 in strict mode (exit 2 tells the agent to keep
+  going); warnings are printed as one JSON object.
+- Synced from QH-Agentic-OS/prove#17.
+
 ## 2.0.0
 - **Plugin, not just a skill.** Bundles the Prove provenance service, the ATP
   Mission Control dashboard and capture hooks alongside the skill.

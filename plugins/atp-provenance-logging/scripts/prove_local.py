@@ -282,10 +282,47 @@ def stop(port: int) -> int:
     return 0
 
 
+# Each agent's event names, mapped to the commands of scripts/prove_hook.py.
+HOOK_EVENTS = {
+    "codex": [("SessionStart", "session-start"), ("UserPromptSubmit", "user-prompt"),
+              ("PostToolUse", "post-tool"), ("Stop", "stop"), ("SubagentStop", "subagent-stop"),
+              ("SessionEnd", "session-end")],
+    "gemini": [("SessionStart", "session-start"), ("BeforeAgent", "user-prompt"),
+               ("AfterTool", "post-tool"), ("AfterAgent", "stop"), ("SessionEnd", "session-end")],
+}
+
+
+def hook_config(agent: str) -> str:
+    """Hook settings for Codex (config.toml) or Gemini CLI (settings.json) that call this plugin."""
+    script = str(Path(__file__).resolve().parent / "prove_hook.py")
+    python = sys.executable or "python3"
+    if agent == "codex":
+        out = ["# Add to ~/.codex/config.toml (all projects) or <project>/.codex/config.toml", "[hooks]", ""]
+        for event, command in HOOK_EVENTS["codex"]:
+            line = " ".join(_quote(p) for p in (python, script, command, "--agent", "codex"))
+            out += [f"[[hooks.{event}]]", f"[[hooks.{event}.hooks]]", 'type = "command"',
+                    f"command = {json.dumps(line)}", ""]
+        return "\n".join(out)
+    hooks = {
+        event: [{"matcher": "*", "hooks": [{
+            "name": f"prove-{command}", "type": "command",
+            "command": " ".join(_quote(p) for p in (python, script, command, "--agent", "gemini")),
+        }]}]
+        for event, command in HOOK_EVENTS["gemini"]
+    }
+    return json.dumps({"hooks": hooks}, indent=2)
+
+
+def _quote(part: str) -> str:
+    import shlex
+
+    return shlex.quote(part)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("command", choices=["init", "serve", "start", "stop", "status", "upgrade", "export"])
-    ap.add_argument("arg", nargs="?", help="parent_prov_id for export")
+    ap.add_argument("command", choices=["init", "serve", "start", "stop", "status", "upgrade", "export", "hooks"])
+    ap.add_argument("arg", nargs="?", help="parent_prov_id for export; codex or gemini for hooks")
     ap.add_argument("--db", type=Path, default=DEFAULT_DB)
     ap.add_argument("--host", default=os.environ.get("PROV_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -298,6 +335,11 @@ def main(argv=None) -> int:
     if a.command in ("serve", "start") and not is_loopback(a.host) and not a.allow_remote:
         ap.error(f"refusing to bind {a.host}: Prove has no authentication in local mode. "
                  "Pass --allow-remote only on a network you trust.")
+    if a.command == "hooks":
+        if a.arg not in HOOK_EVENTS:
+            ap.error("hooks needs codex or gemini")
+        print(hook_config(a.arg))
+        return 0
     if a.command == "init":
         print(f"created {db}" if init_ledger(db) else f"exists: {db}")
         return 0

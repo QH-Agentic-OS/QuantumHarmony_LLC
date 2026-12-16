@@ -63,6 +63,12 @@
       "title": "Refuse prompts while Prove is down",
       "description": "Off by default: an outage shows a warning and work continues. On: each prompt is refused until Prove is reachable, so no work goes unrecorded.",
       "default": false
+    },
+    "lock_capture": {
+      "type": "boolean",
+      "title": "Lock sessions to captured steps",
+      "description": "Off by default. On: each new session is locked so Prove refuses anything the agent posts itself (/log), keeping only steps read from the transcript. Can't be undone for that session; ATP markers from prove_log.py are refused too.",
+      "default": false
     }
   }
 }
