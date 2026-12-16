@@ -413,6 +413,60 @@ class LocalServiceTests(unittest.TestCase):
         state = json.loads(next((Path(self.env["CLAUDE_PLUGIN_DATA"]) / "atp-session").glob("*/endpoint.json")).read_text())
         self.assertEqual(run.stdout.strip(), state["root_prov_id"])  # found from a subfolder
 
+    def agent_hook(self, event, agent, payload, **env_options):
+        """Codex/Gemini run the same entry point with --agent and PROVE_* settings."""
+        env = dict(self.env)
+        env.pop("CLAUDE_PLUGIN_DATA", None)  # set only by Claude Code
+        env["PROVE_SERVICE_URL"] = f"http://127.0.0.1:{self.port}"
+        env["PROVE_LEDGER_PATH"] = str(self.db)
+        env.update({f"PROVE_{k.upper()}": v for k, v in env_options.items()})
+        return subprocess.run([sys.executable, "-I", str(SCRIPTS / "prove_hook.py"), event, "--agent", agent],
+                              input=json.dumps(payload), env=env, capture_output=True, text=True, timeout=60)
+
+    def test_codex_session_is_captured_and_can_be_locked(self):
+        work = Path(self.tmp.name) / "codex-work"
+        work.mkdir(exist_ok=True)
+        lines = [
+            {"timestamp": "2026-01-01T00:00:00Z", "type": "session_meta",
+             "payload": {"meta": {"id": "c1", "cwd": str(work), "source": "cli"}}},
+            {"timestamp": "2026-01-01T00:00:01Z", "type": "response_item", "payload": {
+                "type": "message", "role": "user", "content": [{"type": "input_text", "text": "made-up prompt"}]}},
+            {"timestamp": "2026-01-01T00:00:02Z", "type": "response_item", "payload": {
+                "type": "function_call", "name": "shell", "call_id": "k1",
+                "arguments": json.dumps({"command": ["ls"], "workdir": str(work)})}},
+        ]
+        transcript = work / "rollout.jsonl"
+        transcript.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        payload = {"session_id": "codex-plugin", "cwd": str(work), "transcript_path": str(transcript)}
+        for event in ("session-start", "post-tool", "stop", "session-end"):
+            run = self.agent_hook(event, "codex", payload, mode="offline", lock_capture="true")
+            self.assertEqual(run.returncode, 0, (event, run.stderr))
+            if run.stdout.strip():
+                json.loads(run.stdout)  # Codex parses stdout as one JSON object
+        states = list((Path(self.env["HOME"]) / ".prove" / "atp-session").glob("*/codex-codex-plugin.json"))
+        self.assertEqual(len(states), 1)
+        state = json.loads(states[0].read_text())
+        self.assertTrue(state["capture_locked"])
+        report = self._verify(state["root_prov_id"])
+        self.assertTrue(report["verified"], report)
+        self.assertEqual(report["trajectories"]["codex-plugin"]["steps"], 3)
+        self.assertNotIn(b"made-up prompt", self.db.read_bytes())
+        receipt = next((Path(self.env["HOME"]) / ".prove" / "active-sessions").glob("*.json"), None)
+        self.assertTrue(receipt is None or json.loads(receipt.read_text())["session_id"] != "codex-plugin")
+
+    def test_hook_settings_for_codex_and_gemini_call_this_plugin(self):
+        import tomllib
+
+        for agent in ("codex", "gemini"):
+            out = subprocess.run([sys.executable, "-I", str(SCRIPTS / "prove_local.py"), "hooks", agent],
+                                 capture_output=True, text=True, timeout=30, check=True).stdout
+            hooks = (tomllib.loads(out) if agent == "codex" else json.loads(out))["hooks"]
+            commands = [h["command"] for groups in hooks.values() for g in groups for h in g["hooks"]]
+            self.assertTrue(commands)
+            for command in commands:
+                self.assertIn(str(SCRIPTS / "prove_hook.py"), command)
+                self.assertTrue(command.endswith(f"--agent {agent}"))
+
     def test_receipts_end_with_the_session_or_when_capture_is_off(self):
         work = Path(self.tmp.name) / "stale"
         work.mkdir(exist_ok=True)

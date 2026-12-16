@@ -13,6 +13,13 @@ Supported harness formats:
 
 ``claude_code_jsonl``
     Claude Code session transcripts (one JSON record per line).
+``codex_rollout_jsonl``
+    OpenAI Codex CLI rollout files (``~/.codex/sessions/.../rollout-*.jsonl``):
+    one ``{timestamp, type, payload}`` record per line.
+``gemini_session_jsonl``
+    Gemini CLI session files (``<project temp>/chats/session-*.jsonl``): a
+    metadata line, then one message record per line, plus ``$set`` and
+    ``$rewindTo`` records.
 ``trajectory_json``
     Concatenated step objects (``step_index``, ``source``, ``type``,
     ``status``, ``created_at``, ``content``, ``thinking``, ``tool_calls``,
@@ -29,7 +36,10 @@ import re
 from datetime import datetime
 from typing import Any, Iterator
 
-HARNESSES = ("claude_code_jsonl", "trajectory_json")
+HARNESSES = ("claude_code_jsonl", "codex_rollout_jsonl", "gemini_session_jsonl", "trajectory_json")
+# Harnesses whose transcript is one JSON record per line, appended in place.
+# Every record becomes exactly one step, numbered by Prove.
+LINE_HARNESSES = ("claude_code_jsonl", "codex_rollout_jsonl", "gemini_session_jsonl")
 
 MAX_STRING = 512
 MAX_LIST = 50
@@ -199,7 +209,7 @@ def split_records(harness: str, chunk: bytes) -> tuple[list[tuple[int, Any]], in
     Only complete records are consumed; a trailing partial record stays
     unconsumed so the producer resends it with the next chunk.
     """
-    if harness == "claude_code_jsonl":
+    if harness in LINE_HARNESSES:
         records, position = [], 0
         while True:
             end = chunk.find(b"\n", position)
@@ -345,12 +355,258 @@ def normalize_claude_record(record: dict, root: str | None, step_index: int) -> 
     return step
 
 
+# ── OpenAI Codex CLI ─────────────────────────────────────────────────────────
+_PATCH_FILE = re.compile(r"^\*\*\* (Add|Update|Delete) File: (.+)$", re.MULTILINE)
+_PATCH_MOVE = re.compile(r"^\*\*\* Move to: (.+)$", re.MULTILINE)
+
+
+def _texts(parts: Any) -> list[str]:
+    """Text of a content list (Codex input_text/output_text, Gemini parts)."""
+    if isinstance(parts, str):
+        return [parts]
+    if not isinstance(parts, list):
+        return []
+    return [p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)]
+
+
+def _content_fields(value: Any) -> dict:
+    if value in (None, "", [], {}):
+        return {"content_sha256": None, "content_bytes": 0}
+    canonical = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
+    return {"content_sha256": sha256(canonical), "content_bytes": len(canonical.encode("utf-8"))}
+
+
+def _refs(step: dict, source: dict, keys: tuple) -> None:
+    for key in keys:
+        if isinstance(source, dict) and source.get(key) is not None:
+            step.setdefault("harness_refs", {})[key] = bounded(source[key])
+
+
+def _patch_artifacts(patch: str, root: str | None) -> list[dict]:
+    """Files named by an apply_patch body; paths are relative to the workspace."""
+    out = []
+    for verb, target in _PATCH_FILE.findall(patch)[:MAX_LIST]:
+        target = target.strip()
+        full = target if looks_like_path(target) else (f"{root.rstrip('/')}/{target}" if root else None)
+        ref = path_ref(full, root) if full else {"rel_path": bounded_str(target)}
+        out.append({"kind": "file_delete" if verb == "Delete" else "file_write", **ref})
+    for target in _PATCH_MOVE.findall(patch)[: max(0, MAX_LIST - len(out))]:
+        target = target.strip()
+        full = target if looks_like_path(target) else (f"{root.rstrip('/')}/{target}" if root else None)
+        out.append({"kind": "file_write", **(path_ref(full, root) if full else {"rel_path": bounded_str(target)})})
+    return out
+
+
+# Codex writes a command's exit status into the output text it shows the
+# model ("Process exited with code N" for exec_command; "Exit code: N" in the
+# older shell format), or into JSON metadata for the older shell tool.
+_EXIT_TEXT = re.compile(r"^(?:Process exited with code|Exit code:)\s*(-?\d+)\s*$", re.MULTILINE)
+
+
+def _codex_output_failed(output: Any) -> bool:
+    data = _decode_arg(output)
+    if isinstance(data, dict):
+        meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else data
+        code = meta.get("exit_code")
+        if isinstance(code, int) and code != 0:
+            return True
+        if data.get("success") is False:
+            return True
+        data = data.get("output")
+    text = "\n".join(_texts(data)) if isinstance(data, (str, list)) else ""
+    found = _EXIT_TEXT.search(text)
+    return bool(found) and int(found.group(1)) != 0
+
+
+def normalize_codex_record(record: dict, root: str | None, step_index: int) -> dict:
+    """One Codex rollout line (``RolloutLine``) as one step.
+
+    ``response_item`` lines hold the model-visible history (messages,
+    reasoning, tool calls and outputs); ``event_msg`` lines are Codex's
+    status stream and are kept as ``event:*`` steps so nothing is dropped,
+    but tool calls are only read from ``response_item`` lines.
+    """
+    if not isinstance(record, dict):
+        raise ValueError("codex record must be an object")
+    if isinstance(record.get("payload"), dict):
+        kind, payload = str(record.get("type") or "generic"), record["payload"]
+    else:  # early rollout files wrote bare items with no envelope
+        kind, payload = "response_item", record
+    created = bounded_str(str(record.get("timestamp") or "")) or None
+    item = str(payload.get("type") or "")
+    step = _base_step(step_index=step_index, source="system", status="done", created_at=created)
+
+    if kind == "session_meta":
+        meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else payload
+        step.update(step_type="session_meta", **_content_fields(meta))
+        _refs(step, meta, ("id", "session_id", "parent_thread_id", "forked_from_id",
+                           "cli_version", "originator", "model_provider", "agent_role", "agent_nickname"))
+        if isinstance(meta.get("source"), str):
+            step.setdefault("harness_refs", {})["source"] = bounded_str(meta["source"])
+        if isinstance(meta.get("cwd"), str):
+            step["artifacts"].append({"kind": "workspace", **path_ref(meta["cwd"], root)})
+        return step
+    if kind == "turn_context":
+        step.update(step_type="turn_context", **_content_fields(payload))
+        _refs(step, payload, ("turn_id", "model"))
+        return step
+    if kind == "compacted":
+        step.update(step_type="checkpoint", **_content_fields(payload))
+        return step
+    if kind == "event_msg":
+        step.update(step_type=bounded_str(f"event:{item or 'generic'}"), **_content_fields(payload))
+        return step
+    if kind != "response_item":
+        step.update(step_type=bounded_str(kind.lower()), **_content_fields(payload))
+        return step
+
+    if item == "message":
+        role = str(payload.get("role") or "")
+        texts = _texts(payload.get("content"))
+        if role == "assistant":
+            step.update(step_type="planner_response", source="model")
+        elif role == "user":
+            step.update(step_type="user_input", source="user_explicit")
+        else:  # developer / system instructions injected by the harness
+            step.update(step_type="instructions", source="system")
+        step.update(**_content_fields({"text": texts} if texts else None))
+    elif item == "reasoning":
+        summary = _texts(payload.get("summary")) + _texts(payload.get("content"))
+        hidden = payload.get("encrypted_content")
+        thought = "".join(summary) or (hidden if isinstance(hidden, str) else "")
+        step.update(
+            step_type="thinking",
+            source="model",
+            thinking_present=bool(thought),
+            thinking_sha256=sha256(thought) if thought else None,
+        )
+    elif item in ("function_call", "custom_tool_call", "local_shell_call", "web_search_call",
+                  "tool_search_call"):
+        name = payload.get("name") or item.replace("_call", "")
+        call_id = payload.get("call_id") or payload.get("id")
+        if item == "function_call":
+            args = _decode_arg(payload.get("arguments"))
+        elif item == "custom_tool_call":
+            raw = payload.get("input")
+            args = {"content": raw}
+            if isinstance(raw, str) and "*** Begin Patch" in raw:
+                step["artifacts"].extend(_patch_artifacts(raw, root))
+        else:
+            args = payload.get("action") if isinstance(payload.get("action"), dict) else {}
+        step.update(step_type="tool_call", source="model")
+        step["tool_calls"].append(_tool_call(0, name, args, root, call_id, decode=False))
+        if isinstance(args, dict) and isinstance(args.get("workdir"), str):
+            step["artifacts"].append({"kind": "workdir", **path_ref(args["workdir"], root)})
+        if isinstance(payload.get("status"), str):
+            step["status"] = bounded_str(payload["status"].lower())
+    elif item in ("function_call_output", "custom_tool_call_output", "local_shell_call_output",
+                  "tool_search_output"):
+        output = payload.get("output")
+        step.update(
+            step_type="tool_result",
+            status="error" if _codex_output_failed(output) else "done",
+            **_content_fields(output),
+        )
+        if isinstance(payload.get("call_id"), str):
+            step["tool_use_id"] = bounded_str(payload["call_id"])
+    else:
+        step.update(step_type=bounded_str(item.lower() or "response_item"), **_content_fields(payload))
+    return step
+
+
+# ── Gemini CLI ───────────────────────────────────────────────────────────────
+_GEMINI_WRITES = {"write_file", "replace", "edit"}
+_GEMINI_LISTS = {"list_directory", "glob", "ls"}
+
+
+def normalize_gemini_record(record: dict, root: str | None, step_index: int) -> dict:
+    """One Gemini CLI session-file line as one step.
+
+    The first line is the session's metadata; later lines are message
+    records (``user``, ``gemini``, ``info``, ``warning``, ``error``), metadata
+    updates (``$set``) and rewinds (``$rewindTo``). A message may be written
+    again as it gains tool results; each write is its own step and carries
+    the message ``id`` so repeats can be matched.
+    """
+    if not isinstance(record, dict):
+        raise ValueError("gemini record must be an object")
+    created = bounded_str(str(record.get("timestamp") or "")) or None
+    step = _base_step(step_index=step_index, source="system", status="done", created_at=created)
+    if "$rewindTo" in record:
+        step.update(step_type="rewind")
+        _refs(step, record, ("$rewindTo",))
+        return step
+    if "$set" in record:
+        step.update(step_type="metadata_update", **_content_fields(record["$set"]))
+        return step
+    if "$patch" in record:
+        # History rewritten in place: message and tool-result replacements,
+        # removals and a new order. Ids are kept so the ledger shows which
+        # captured messages changed; replacement content is only digested.
+        patch = record["$patch"] if isinstance(record["$patch"], dict) else {}
+        updates = [u for u in patch.get("updates") or [] if isinstance(u, dict)]
+        if patch.get("id"):
+            updates.insert(0, patch)
+        step.update(step_type="history_patch", **_content_fields(record["$patch"]))
+        refs = step.setdefault("harness_refs", {})
+        refs["updated_ids"] = bounded([u.get("id") for u in updates if isinstance(u.get("id"), str)])
+        refs["tool_call_ids"] = bounded([
+            c.get("id") for u in updates for c in (u.get("toolCalls") or [])
+            if isinstance(c, dict) and isinstance(c.get("id"), str)
+        ])
+        for key in ("removeIds", "orderIds"):
+            if isinstance(patch.get(key), list):
+                refs[key] = bounded([i for i in patch[key] if isinstance(i, str)])
+        return step
+    kind = record.get("type")
+    if not isinstance(kind, str):
+        step.update(step_type="session_meta", **_content_fields(record))
+        _refs(step, record, ("sessionId", "projectHash", "startTime", "kind"))
+        return step
+
+    texts = _texts(record.get("content"))
+    thoughts = record.get("thoughts") if isinstance(record.get("thoughts"), list) else []
+    thought = json.dumps(thoughts, sort_keys=True) if thoughts else ""
+    calls = [c for c in (record.get("toolCalls") or []) if isinstance(c, dict)][:MAX_LIST]
+    results = [c.get("result") for c in calls if c.get("result") is not None]
+    if kind == "gemini":
+        step.update(step_type="planner_response", source="model")
+    elif kind == "user":
+        step.update(step_type="user_input", source="user_explicit")
+    else:
+        step.update(step_type=bounded_str(f"notice:{kind}"))
+    step.update(
+        status="error" if kind == "error" or any(
+            str(c.get("status") or "").lower() in ("error", "cancelled") for c in calls
+        ) else "done",
+        thinking_present=bool(thought),
+        thinking_sha256=sha256(thought) if thought else None,
+        **_content_fields({"text": texts, "tool_results": results} if (texts or results) else None),
+    )
+    for n, call in enumerate(calls):
+        args = call.get("args") if isinstance(call.get("args"), dict) else {}
+        step["tool_calls"].append(_tool_call(n, call.get("name"), args, root, call.get("id"), decode=False))
+        target = args.get("file_path") or args.get("absolute_path") or args.get("dir_path") or args.get("path")
+        if isinstance(target, str) and looks_like_path(target):
+            name = str(call.get("name") or "").lower()
+            kind_ = "file_write" if name in _GEMINI_WRITES else (
+                "dir_list" if name in _GEMINI_LISTS else "file_read"
+            )
+            step["artifacts"].append({"kind": kind_, **path_ref(target, root)})
+    _refs(step, record, ("id", "model", "tokens"))
+    return step
+
+
 def normalize(harness: str, records: list[tuple[int, Any]], root: str | None, next_index: int) -> list[dict]:
     """Normalize split records; ``source_offset`` is relative to the chunk."""
     steps = []
     for n, (offset, record) in enumerate(records):
         if harness == "claude_code_jsonl":
             step = normalize_claude_record(record, root, next_index + n)
+        elif harness == "codex_rollout_jsonl":
+            step = normalize_codex_record(record, root, next_index + n)
+        elif harness == "gemini_session_jsonl":
+            step = normalize_gemini_record(record, root, next_index + n)
         else:
             step = normalize_trajectory_record(record, root)
         step["source_offset"] = offset

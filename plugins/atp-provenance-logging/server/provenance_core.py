@@ -1477,7 +1477,7 @@ class ProvenanceStore:
             # how long it is and its sha256, so capture continues past it and
             # the chain still folds in the same bytes the producer read.
             if (
-                harness != "claude_code_jsonl"
+                harness not in harness_capture.LINE_HARNESSES
                 or chunk_text != ""
                 or not isinstance(oversized, dict)
                 or set(oversized) != {"bytes", "sha256"}
