@@ -105,6 +105,26 @@ harness-captured steps count.
 | `capture` | on | forward session transcripts |
 | `autostart` | on | start the local service at session start |
 | `strict` | off | refuse prompts while Prove is unreachable, rejects the token, or capture fails (otherwise warn and continue) |
+| `lock_capture` | off | lock each new session so Prove refuses anything the agent posts itself; ATP markers from `prove_log.py` are refused too |
+
+## Codex CLI and Gemini CLI
+
+The same hooks capture OpenAI Codex CLI and Gemini CLI sessions from their
+own transcripts (Codex rollout files, Gemini session files). Print the
+settings to paste, with this plugin's paths filled in:
+
+```bash
+python3 scripts/prove_local.py hooks codex    # paste into ~/.codex/config.toml
+python3 scripts/prove_local.py hooks gemini   # merge into ~/.gemini/settings.json
+```
+
+Those agents don't read Claude Code's plugin settings, so set the same
+options as environment variables named `PROVE_<SETTING>` (for example
+`PROVE_MODE=offline`, `PROVE_LOCK_CAPTURE=true`). With none set, they use
+the local Prove on `127.0.0.1:8787` like a standalone Claude session. Each
+agent is recorded under its own name (`codex`, `gemini-cli`) and binding.
+Gemini CLI versions that rewrite one `.json` session file in place can't be
+chained; the hook says so and asks you to update Gemini CLI.
 
 ## What gets recorded
 

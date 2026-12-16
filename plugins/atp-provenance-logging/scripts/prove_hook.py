@@ -6,7 +6,12 @@ starts the bundled local service when needed, then hands the hook event to
 server/atp_hooks.py, which forwards the harness transcript to
 POST /ingest/trajectory.
 
-Settings arrive from Claude Code as CLAUDE_PLUGIN_OPTION_<KEY>:
+Also serves OpenAI Codex CLI and Gemini CLI: their hooks call this script
+with ``--agent codex`` or ``--agent gemini`` after the event
+(``prove_local.py hooks codex|gemini`` prints the settings to paste).
+
+Settings arrive from Claude Code as CLAUDE_PLUGIN_OPTION_<KEY>; under Codex
+or Gemini, set PROVE_<KEY> in the environment instead:
   MODE         hosted | standalone (default) | offline
   SERVICE_URL  Prove base URL. Hosted: required, https. Standalone: optional,
                defaults to the bundled local service. Offline: ignored unless
@@ -15,6 +20,8 @@ Settings arrive from Claude Code as CLAUDE_PLUGIN_OPTION_<KEY>:
   CAPTURE      true (default) / false — turn transcript capture off
   STRICT       false (default) / true — refuse prompts while Prove is down
                (UserPromptSubmit exit 2; SessionStart cannot block)
+  LOCK_CAPTURE false (default) / true — lock each new session to captured
+               steps, so Prove refuses anything the agent posts to /log
   AUTOSTART    true (default) / false — start the bundled local service
   LEDGER_PATH  local ledger file (default ~/.prove/provenance.db)
 
@@ -39,7 +46,8 @@ LOCAL_URL = "http://127.0.0.1:{port}"
 
 
 def opt(key: str, default: str = "") -> str:
-    return os.environ.get(f"CLAUDE_PLUGIN_OPTION_{key}", "").strip() or default
+    return (os.environ.get(f"CLAUDE_PLUGIN_OPTION_{key}", "").strip()
+            or os.environ.get(f"PROVE_{key}", "").strip() or default)
 
 
 def flag(key: str, default: bool) -> bool:
@@ -200,7 +208,7 @@ def forget_session(hook: dict, only_own: bool) -> None:
         pass  # nothing published, or already gone
 
 
-def publish_session(hook: dict, state_dir: Path, url: str, mode: str) -> None:
+def publish_session(hook: dict, state_file: Path, url: str, mode: str) -> None:
     """Point prove_log.py at this session's capture root, keyed by workspace.
 
     ATP prompt/response markers then land under the same root as every
@@ -210,7 +218,7 @@ def publish_session(hook: dict, state_dir: Path, url: str, mode: str) -> None:
     if not sid or not cwd:
         return
     try:
-        state = json.loads((state_dir / f"{sid}.json").read_text())
+        state = json.loads(state_file.read_text())
         ACTIVE_DIR.mkdir(parents=True, exist_ok=True)
         (ACTIVE_DIR / f"{active_key(cwd)}.json").write_text(json.dumps({
             "root_prov_id": state["root_prov_id"], "binding_id": state["binding_id"],
@@ -232,7 +240,8 @@ def autostart(url: str) -> None:
 
 
 def main() -> int:
-    event = sys.argv[1] if len(sys.argv) > 1 else ""
+    args = sys.argv[1:]
+    event = next((a for a in args if not a.startswith("-")), "")
     strict = flag("STRICT", False)
     raw = sys.stdin.read()
     try:
@@ -241,8 +250,7 @@ def main() -> int:
         hook = {}
     sys.stdin = io.StringIO(raw)  # atp_hooks reads the same payload
     if event == "session-end":
-        forget_session(hook, only_own=True)
-        return 0
+        forget_session(hook, only_own=True)  # then capture the last records
     if not flag("CAPTURE", True):
         if event == "session-start":
             forget_session(hook, only_own=False)  # a stale receipt must not adopt this session
@@ -291,6 +299,7 @@ def main() -> int:
 
     os.environ["PROVENANCE_SERVICE_URL"] = url
     os.environ["PROVENANCE_STRICT"] = "1" if strict else "0"
+    os.environ["PROVENANCE_LOCK_CAPTURE"] = "1" if flag("LOCK_CAPTURE", False) else "0"
     os.environ.pop("PROV_API_TOKEN_FILE", None)
     if token:
         os.environ["PROV_API_TOKEN"] = token
@@ -308,9 +317,9 @@ def main() -> int:
     # One hook at a time per session: registration, cursor updates and the
     # receipt must see each other's state, or two hooks can mint two roots.
     with session_lock(Path(os.environ["PROVENANCE_STATE_DIR"]), hook.get("session_id") or "unknown-session"):
-        rc = atp_hooks.main()
+        rc = atp_hooks.main()  # reads the event and --agent from sys.argv
     if event in ("session-start", "user-prompt"):
-        publish_session(hook, Path(os.environ["PROVENANCE_STATE_DIR"]), url, mode)
+        publish_session(hook, atp_hooks._state_path(hook.get("session_id") or "unknown-session"), url, mode)
     return rc
 
 
