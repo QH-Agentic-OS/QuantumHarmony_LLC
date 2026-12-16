@@ -16,8 +16,13 @@ does that in two layers:
 2. **ATP structure (this skill).** For each ATP prompt you add an `atp_prompt`
    marker and an `atp_response` marker as children of the same session root,
    and log any action the transcript cannot show (for example work done outside
-   Claude Code). Prove stamps these entries `self_reported`, and a binding can
-   be set to refuse them.
+   the agent's own tools). Prove stamps these entries `self_reported`, and a
+   binding can be set to refuse them.
+
+The same plugin runs under **Claude Code, OpenAI Codex CLI and Gemini CLI**:
+each runs the plugin's hooks, and the hooks recognize which agent sent the
+event, so each is captured under its own name (`claude-code`, `codex`,
+`gemini-cli`).
 
 ## When to use
 Use this skill whenever the user requests ATP/Artemis protocol **and** wants
@@ -31,12 +36,23 @@ provenance logging, asks for line-item tracking of agent actions in
   non-loopback service URL is refused and no token is ever sent.
 - **hosted**: your own deployed Prove (`service_url`, https) with an API token.
 
+## Which agent you are, and where the scripts are
+- Pass your own name to `prove_log.py begin --agent`: `claude-code`, `codex`
+  or `gemini-cli` (or your agent's name if it is another).
+- `$PLUGIN` below is this plugin's folder. Set it once per shell:
+  ```bash
+  PLUGIN="${CLAUDE_PLUGIN_ROOT:-<the folder two levels above this SKILL.md>}"
+  ```
+  Claude Code sets `CLAUDE_PLUGIN_ROOT`; under Codex or Gemini use the folder
+  this skill was loaded from, for example
+  `~/.codex/plugins/cache/<marketplace>/atp-provenance-logging/<version>`.
+
 ## Workflow (enforced)
 
 ### 0) Preconditions
-- Check the service: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prove_local.py" status`
+- Check the service: `python3 "$PLUGIN/scripts/prove_local.py" status`
   (hosted: `curl -s "$PROVENANCE_SERVICE_URL/health"`).
-- Standalone/offline and not running: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prove_local.py" start`.
+- Standalone/offline and not running: `python3 "$PLUGIN/scripts/prove_local.py" start`.
 - If the service is unavailable, **do not proceed with actions**. Alert the
   user immediately and ask for remediation.
 - Never log secrets. Prove redacts secret-named keys and obvious token shapes;
@@ -44,15 +60,18 @@ provenance logging, asks for line-item tracking of agent actions in
 
 ### 1) Mark the ATP prompt
 ```bash
-ID=$(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prove_log.py" begin \
-  --agent claude-code --model "<model id if known>" \
+ID=$(python3 "$PLUGIN/scripts/prove_log.py" begin \
+  --agent <claude-code|codex|gemini-cli> --model "<model id if known>" \
   --context "<sanitized user prompt + context sources>" --plan "<one-line intent>")
 ```
 Inside a captured session, `begin` logs an `atp_prompt` marker under the
 session's root and prints that root's `prov_id`, so the prompt, every captured
 step and the response share one chain. With no captured session for this
-workspace (capture off, or another harness) it binds the four manifest layers
-and mints a root of its own; `--new-root` forces that.
+workspace (capture off, or an agent without hooks) it binds the four manifest
+layers and mints a root of its own; `--new-root` forces that. If this folder's
+session receipt names a root the running Prove doesn't have (a session that
+never ended cleanly, or an older ledger), `begin` says so on stderr, ignores
+the receipt and mints a new root; that is not a failure.
 If it exits non-zero: **alert the user and stop**. No action is valid without
 the root `prov_id`.
 
@@ -62,12 +81,12 @@ the root `prov_id`.
 - If the user supplied a header, keep their values and only add the `prov_id`.
 
 ### 3) Actions
-- Inside Claude Code the hooks already record every read, write, command and
-  tool call. Do not duplicate them.
+- With the hooks on, every read, write, command and tool call is already
+  recorded from the agent's own transcript. Do not duplicate them.
 - Log an action yourself only when the transcript cannot show it, or when the
   hooks are off (`capture` setting false, or another harness):
   ```bash
-  python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prove_log.py" log "$ID" \
+  python3 "$PLUGIN/scripts/prove_log.py" log "$ID" \
     --phase read_file|write_file|execute_command|tool_call \
     --target "<path, command or tool>" --summary "<brief result>" [--status error --error "<msg>"]
   ```
@@ -76,12 +95,12 @@ the root `prov_id`.
 
 ### 4) Log the ATP response (required)
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prove_log.py" end "$ID" --summary "<what was done>"
+python3 "$PLUGIN/scripts/prove_log.py" end "$ID" --summary "<what was done>"
 ```
 If this fails: **alert the user and stop**. The response is invalid without it.
 
 ### 5) Verify and show
-- `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prove_log.py" verify "$ID"` checks the
+- `python3 "$PLUGIN/scripts/prove_log.py" verify "$ID"` checks the
   hash chain, sequence and manifest refs.
 - Dashboard (standalone/offline): `http://127.0.0.1:8787/`. Paste the root
   `prov_id` into **watch existing chain**, or export with

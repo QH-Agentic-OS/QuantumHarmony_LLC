@@ -283,6 +283,65 @@ class LocalServiceTests(unittest.TestCase):
         self.assertTrue(json.loads(helper("verify", root))["verified"])
         self.assertNotEqual(helper("begin", "--new-root", "--context", "separate"), root)
 
+    def test_a_stale_receipt_starts_a_new_root_instead_of_failing(self):
+        """A receipt whose root this ledger lacks (unclean exit, other ledger) must not halt ATP."""
+        import hashlib
+
+        work = Path(self.tmp.name) / "stale-receipt"
+        work.mkdir(exist_ok=True)
+        receipts = Path(self.env["HOME"]) / ".prove" / "active-sessions"
+        receipts.mkdir(parents=True, exist_ok=True)
+        receipt = receipts / f"{hashlib.sha256(str(work.resolve()).encode()).hexdigest()[:20]}.json"
+        receipt.write_text(json.dumps({
+            "root_prov_id": "00000000-0000-4000-8000-000000000000", "binding_id": "claude-code-gone",
+            "session_id": "gone", "workspace": str(work.resolve()),
+            "service_url": f"http://127.0.0.1:{self.port}", "mode": "standalone"}))
+        env = {k: v for k, v in self.env.items() if k != "PROVENANCE_SERVICE_URL"}
+        run = subprocess.run([sys.executable, "-I", str(SCRIPTS / "prove_log.py"), "begin", "--agent", "codex",
+                              "--context", "ATP: made-up"], env=env, cwd=work, capture_output=True, text=True,
+                             timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("does not have", run.stderr)
+        root = run.stdout.strip()
+        self.assertNotEqual(root, "00000000-0000-4000-8000-000000000000")
+        self.assertFalse(receipt.exists())
+        self.assertTrue(self._verify(root)["verified"])
+
+    def test_hook_commands_are_plain_strings_every_agent_runs(self):
+        """Codex reads only `command` (no `args`) and substitutes ${CLAUDE_PLUGIN_ROOT} in it."""
+        import shlex
+
+        hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]
+        events = set()
+        for groups in hooks.values():
+            for group in groups:
+                for hook in group["hooks"]:
+                    self.assertEqual(set(hook), {"type", "command", "timeout"})
+                    argv = shlex.split(hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT)))
+                    self.assertEqual(argv[:2], ["python3", str(SCRIPTS / "prove_hook.py")])
+                    events.add(argv[2])
+        self.assertEqual(events, {"session-start", "user-prompt", "post-tool", "stop", "subagent-stop",
+                                  "session-end"})
+
+    def test_plugin_hooks_recognize_a_codex_session_without_flags(self):
+        work = Path(self.tmp.name) / "codex-auto"
+        sessions = Path(self.tmp.name) / ".codex" / "sessions"
+        work.mkdir(exist_ok=True)
+        sessions.mkdir(parents=True, exist_ok=True)
+        transcript = sessions / "rollout-2026-01-01T00-00-00-auto.jsonl"
+        transcript.write_text(json.dumps({"timestamp": "2026-01-01T00:00:00Z", "type": "session_meta",
+                                          "payload": {"meta": {"id": "a", "cwd": str(work)}}}) + "\n")
+        payload = {"session_id": "codex-auto", "cwd": str(work), "transcript_path": str(transcript),
+                   "turn_id": "t1"}
+        for event in ("session-start", "stop"):
+            self.assertEqual(self.hook(event, payload, mode="offline").returncode, 0, event)
+        states = list((Path(self.env["CLAUDE_PLUGIN_DATA"]) / "atp-session").glob("*/codex-codex-auto.json"))
+        self.assertEqual(len(states), 1)
+        state = json.loads(states[0].read_text())
+        report = self._verify(state["root_prov_id"])
+        self.assertTrue(report["verified"], report)
+        self.assertEqual(report["trajectories"]["codex-auto"]["steps"], 1)
+
     def test_concurrent_hooks_register_one_root(self):
         work = Path(self.tmp.name) / "race"
         work.mkdir(exist_ok=True)

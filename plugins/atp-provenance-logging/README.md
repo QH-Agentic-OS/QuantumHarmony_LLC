@@ -118,6 +118,11 @@ python3 scripts/prove_local.py hooks codex    # paste into ~/.codex/config.toml
 python3 scripts/prove_local.py hooks gemini   # merge into ~/.gemini/settings.json
 ```
 
+If you install this plugin in Codex itself (from the same marketplace), its
+hooks run there as they do in Claude Code and recognize the Codex session by
+themselves; you don't need the pasted settings as well, which would capture
+each event twice.
+
 Those agents don't read Claude Code's plugin settings, so set the same
 options as environment variables named `PROVE_<SETTING>` (for example
 `PROVE_MODE=offline`, `PROVE_LOCK_CAPTURE=true`). With none set, they use
