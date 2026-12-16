@@ -2,7 +2,7 @@
 
 Synced from the Prove repository: `main` at `e5d4b97`, plus `atp_hooks.py`,
 `trajectory.py` and `provenance_core.py` from branch
-`feat/codex-gemini-capture` at commit `f8c681f` (QH-Agentic-OS/prove#17,
+`feat/codex-gemini-capture` at commit `3006c46` (QH-Agentic-OS/prove#17,
 draft). Fixes found in review here are made in Prove
 first and copied back, so the two copies do not drift.
 

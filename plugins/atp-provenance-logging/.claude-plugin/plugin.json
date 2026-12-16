@@ -1,7 +1,7 @@
 {
   "name": "atp-provenance-logging",
   "displayName": "ATP Provenance Logging (Prove)",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Line-item provenance for agent work: the hooks forward each session's transcript to Prove, which records every step as a hash-chained child of one root per prompt, plus the ATP skill, the Mission Control dashboard and a bundled local service. Runs hosted, standalone, or fully offline.",
   "author": {
     "name": "Quantum Harmony LLC",

@@ -44,10 +44,14 @@ def _receipt() -> dict | None:
     here = Path.cwd().resolve()
     for folder in (here, *here.parents):
         key = hashlib.sha256(str(folder).encode()).hexdigest()[:20]
+        path = Path.home() / ".prove" / "active-sessions" / f"{key}.json"
         try:
-            return json.loads((Path.home() / ".prove" / "active-sessions" / f"{key}.json").read_text())
+            info = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
+        if isinstance(info, dict):
+            info["_path"] = str(path)
+            return info
     return None
 
 
@@ -113,6 +117,16 @@ def active_session() -> dict | None:
     return None
 
 
+def _drop_stale_receipt(session: dict) -> None:
+    """Remove a receipt whose root this Prove doesn't have, unless a hook replaced it meanwhile."""
+    path = Path(session.get("_path", ""))
+    try:
+        if json.loads(path.read_text()).get("root_prov_id") == session["root_prov_id"]:
+            path.unlink()
+    except (OSError, ValueError):
+        pass
+
+
 def begin(a) -> str:
     session = None if a.new_root else active_session()
     if session:
@@ -121,8 +135,21 @@ def begin(a) -> str:
         state_path(root).write_text(json.dumps(
             {"binding_id": session["binding_id"], "agent": a.agent, "model": a.model}))
         a.target, a.summary = "atp_prompt", a.context
-        log(root, a, phase="atp_prompt", tags=["atp", "prompt"])
-        return root
+        try:
+            log(root, a, phase="atp_prompt", tags=["atp", "prompt"])
+            return root
+        except ProveError as exc:
+            if "404" not in str(exc) or "parent root not found" not in str(exc):
+                raise
+            # The receipt outlived its session (it never ended cleanly) or
+            # belongs to another ledger on this port. A root of our own is
+            # still a valid chain; carrying on under a missing root is not.
+            state_path(root).unlink(missing_ok=True)
+            _drop_stale_receipt(session)
+            print(f"prove_log: this folder's capture receipt names a session root that the Prove at "
+                  f"{SERVICE} does not have (an earlier ledger or another Prove). Ignored it and "
+                  "started a new root.", file=sys.stderr)
+            a.target = a.summary = None
     session_id = a.session or str(uuid.uuid4())
     binding = f"atp-{session_id}"
     parent_ref = None

@@ -91,8 +91,32 @@ AGENTS = {
     },
 }
 AGENT = os.environ.get("PROVENANCE_AGENT", "claude")
+AGENT_EXPLICIT = AGENT in AGENTS and "PROVENANCE_AGENT" in os.environ
 if AGENT not in AGENTS:
     AGENT = "claude"
+
+# Gemini CLI event names that Claude Code and Codex don't use.
+_GEMINI_EVENTS = {"BeforeAgent", "AfterAgent", "BeforeTool", "AfterTool", "BeforeModel", "AfterModel",
+                  "BeforeToolSelection", "PreCompress", "Notification"}
+
+
+def detect_agent(hook: dict) -> str:
+    """Which agent sent this payload, for hooks shared between agents.
+
+    Codex and Gemini CLI both run a plugin's hooks/hooks.json, so the same
+    hook command reaches this script from three agents; a wrong guess would
+    register the session under another identity and parse its transcript
+    with another agent's format. ``--agent`` or PROVENANCE_AGENT overrides.
+    """
+    path = str(hook.get("transcript_path") or "").replace("\\", "/")
+    name = path.rsplit("/", 1)[-1]
+    if hook.get("hook_event_name") in _GEMINI_EVENTS or "/.gemini/" in path or (
+        name.startswith("session-") and "/chats/" in path
+    ):
+        return "gemini"
+    if "turn_id" in hook or "/.codex/" in path or name.startswith("rollout-"):
+        return "codex"
+    return "claude"
 CHUNK_BYTES = 512 * 1024
 # One record larger than CHUNK_BYTES gets a single larger read, kept well
 # under the service's 1.5 MiB chunk / 2 MiB body limits after JSON escaping.
@@ -800,12 +824,12 @@ BLOCKING = {"session-start", "user-prompt"}
 
 def _parse_args(argv: list[str]) -> str | None:
     """``<command> [--agent claude|codex|gemini]``; sets AGENT."""
-    global AGENT
+    global AGENT, AGENT_EXPLICIT
     for n, arg in enumerate(argv):
         if arg == "--agent" or arg.startswith("--agent="):
             value = arg.split("=", 1)[1] if "=" in arg else (argv[n + 1] if n + 1 < len(argv) else "")
             if value in AGENTS:
-                AGENT = value
+                AGENT, AGENT_EXPLICIT = value, True
     commands = [a for a in argv if a in COMMANDS]
     return commands[0] if commands else None
 
@@ -819,6 +843,11 @@ def main() -> int:
         hook = json.load(sys.stdin)
     except (json.JSONDecodeError, OSError):
         hook = {}
+    if not isinstance(hook, dict):
+        hook = {}
+    global AGENT
+    if not AGENT_EXPLICIT:
+        AGENT = detect_agent(hook)
     try:
         code = COMMANDS[command](hook)
     except Exception as exc:  # noqa: BLE001 — a hook crash must not block the session

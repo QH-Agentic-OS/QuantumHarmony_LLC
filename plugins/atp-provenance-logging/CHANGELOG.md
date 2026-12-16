@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 2.1.0
+- **Runs as a Codex plugin too.** Hook commands are plain strings
+  (`python3 "${CLAUDE_PLUGIN_ROOT}/scripts/prove_hook.py" <event>`): Codex
+  reads only `command`, so the old `command` + `args` form ran a bare
+  `python3`. The hooks recognize Codex and Gemini payloads by themselves, so
+  each agent is captured under its own name without extra flags.
+- **A stale session receipt no longer halts ATP.** If this folder's receipt
+  names a root the running Prove doesn't have (a session that never ended
+  cleanly, or an older ledger), `prove_log.py begin` says so, drops the
+  receipt and mints a new root instead of failing with `404 parent root not
+  found`.
+- **Skill** no longer assumes Claude Code: pass your own `--agent`, and find
+  the scripts through `$PLUGIN` when `CLAUDE_PLUGIN_ROOT` isn't set.
 - **Codex CLI and Gemini CLI capture.** Prove parses Codex rollout files and
   Gemini CLI session files into steps, like Claude Code transcripts. Their
   hooks call `prove_hook.py <event> --agent codex|gemini`;
